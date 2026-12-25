@@ -69,6 +69,10 @@ jobs:
           assert "resend_at" in plugin and "time() + 120" in plugin
           assert "Повторная отправка через" in field
           assert "SESSION_RESEND_AT" in plugin
+          assert "Profile SMS AJAX entered" in plugin
+          assert "Profile SMS request completed" in plugin
+          assert "stdout_bytes" in Path('src/Transport/HuaweiSmsTransport.php').read_text()
+          assert "stdout_has_huawei_ok" in Path('src/Transport/HuaweiSmsTransport.php').read_text()
           print('Protected AJAX request flow and 120-second resend cooldown OK')
           PY
       - name: Unit tests
@@ -98,16 +102,16 @@ jobs:
           cp pkg_moysrv_sms.xml "${build}/package/"
           (
             cd "${build}/package"
-            zip -qr "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.5.zip" pkg_moysrv_sms.xml packages
+            zip -qr "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.6.zip" pkg_moysrv_sms.xml packages
           )
-          unzip -l "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.5.zip"
-          unzip -p "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.5.zip" packages/com_moysrv_sms.zip > "${RUNNER_TEMP}/component.zip"
+          unzip -l "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.6.zip"
+          unzip -p "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.6.zip" packages/com_moysrv_sms.zip > "${RUNNER_TEMP}/component.zip"
           unzip -t "${RUNNER_TEMP}/component.zip"
-          unzip -p "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.5.zip" packages/plg_user_moysrvphones.zip > "${RUNNER_TEMP}/plugin.zip"
+          unzip -p "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.6.zip" packages/plg_user_moysrvphones.zip > "${RUNNER_TEMP}/plugin.zip"
           unzip -t "${RUNNER_TEMP}/plugin.zip"
       - uses: actions/upload-artifact@v4
         with:
-          name: pkg_moysrv_sms-0.5.5
-          path: pkg_moysrv_sms-0.5.5.zip
+          name: pkg_moysrv_sms-0.5.6
+          path: pkg_moysrv_sms-0.5.6.zip
           if-no-files-found: error
           retention-days: 14
