@@ -10,7 +10,7 @@ defined('_JEXEC') or die;
 use Joomla\CMS\Factory;
 use Joomla\CMS\Form\FormField;
 use Joomla\Database\DatabaseInterface;
-use MOYSRV\Sms\Security\PhoneCrypto;
+use MOYSRV\Sms\Security\PhoneCryptoFactory;
 
 final class JFormFieldMoysrvphones extends FormField
 {
