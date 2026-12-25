@@ -47,6 +47,8 @@ final class Moysrvphones extends CMSPlugin implements SubscriberInterface
     {
         parent::__construct($dispatcher, $config);
 
+        Log::addLogger(['text_file' => 'moysrv_sms.php'], Log::ALL, ['com_moysrv_sms']);
+
         // These classes are supplied by the MOYSRV SMS component.
         $base = JPATH_ADMINISTRATOR . '/components/com_moysrv_sms/src';
         foreach ([
@@ -110,6 +112,12 @@ final class Moysrvphones extends CMSPlugin implements SubscriberInterface
     {
         $app = Factory::getApplication();
         $identity = $app->getIdentity();
+        Log::add(
+            'Profile SMS AJAX entered; method=' . strtoupper((string) $app->input->getMethod())
+                . '; authenticated=' . ($identity->guest ? 'no' : 'yes'),
+            Log::INFO,
+            'com_moysrv_sms'
+        );
 
         if (strtoupper((string) $app->input->getMethod()) !== 'POST') {
             $event->addResult(['status' => 'error', 'message' => 'Разрешён только POST-запрос.']);
@@ -157,6 +165,12 @@ final class Moysrvphones extends CMSPlugin implements SubscriberInterface
                 (string) $app->input->server->getString('REMOTE_ADDR', '')
             );
             $status = (string) ($result['status'] ?? 'error');
+            Log::add(
+                'Profile SMS request completed; status=' . $status
+                    . '; dispatch_recorded=' . (!empty($result['dispatch_recorded']) ? 'yes' : 'no'),
+                $status === 'accepted' ? Log::INFO : Log::WARNING,
+                'com_moysrv_sms'
+            );
 
             if (in_array($status, ['accepted', 'unknown'], true) && !empty($result['challenge_id'])) {
                 $nextResendAt = time() + 120;
