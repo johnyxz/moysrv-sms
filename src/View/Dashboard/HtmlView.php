@@ -8,7 +8,7 @@ use Joomla\CMS\MVC\View\HtmlView as BaseHtmlView;
 use Joomla\Database\DatabaseInterface;
 use MOYSRV\Sms\Administrator\Service\Diagnostics;
 use MOYSRV\Sms\Administrator\Service\PhoneRegistry;
-use MOYSRV\Sms\Security\PhoneCrypto;
+use MOYSRV\Sms\Security\PhoneCryptoFactory;
 use RuntimeException;
 
 final class HtmlView extends BaseHtmlView
@@ -27,11 +27,15 @@ final class HtmlView extends BaseHtmlView
         $db = $container->get(DatabaseInterface::class);
         $this->report = (new Diagnostics($db))->getReport();
         try {
-            $this->phones = (new PhoneRegistry($db, $container->get(PhoneCrypto::class)))->listRecent();
+            // The component provider has its own service scope. Build the
+            // crypto service from Joomla's application DB connection instead
+            // of resolving it from the global container.
+            $crypto = (new PhoneCryptoFactory($db))->create();
+            $this->phones = (new PhoneRegistry($db, $crypto))->listRecent();
         } catch (\Throwable $e) {
             $this->phones = [
                 'rows' => [],
-                'error' => 'Ошибка инициализации PhoneCrypto: ' . $e::class . ': ' . $e->getMessage(),
+                'error' => 'Не удалось инициализировать расшифровку реестра телефонов. Проверьте таблицу и мастер-секрет MOYSRV SMS.',
             ];
         }
 
