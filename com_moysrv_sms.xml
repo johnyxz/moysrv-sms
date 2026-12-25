@@ -5,7 +5,7 @@
   <author>MOYSRV</author>
   <creationDate>2026-12</creationDate>
   <license>GPL-2.0-or-later</license>
-  <version>0.2.0</version>
+  <version>0.3.0</version>
   <description>MOYSRV SMS integration for Joomla and Huawei HiLink.</description>
   <namespace path="src">MOYSRV\Sms</namespace>
   <scriptfile>script.php</scriptfile>
@@ -14,6 +14,11 @@
       <file driver="mysql" charset="utf8">sql/install.mysql.utf8.sql</file>
     </sql>
   </install>
+  <update>
+    <schemas>
+      <schemapath type="mysql">sql/updates/mysql</schemapath>
+    </schemas>
+  </update>
   <uninstall>
     <sql>
       <file driver="mysql" charset="utf8">sql/uninstall.mysql.utf8.sql</file>
