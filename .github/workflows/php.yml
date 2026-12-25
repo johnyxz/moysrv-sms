@@ -11,9 +11,6 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      # GitHub's SHA-256 object-format repositories are not yet compatible
-      # with the SHA-1 repository initialization used by actions/checkout.
-      # Download the exact event commit through the GitHub archive API instead.
       - name: Download source archive
         env:
           GH_TOKEN: ${{ github.token }}
@@ -33,28 +30,53 @@ jobs:
       - name: PHP syntax checks
         run: |
           set -euo pipefail
-          find src services tests tmpl site/src site/tmpl -type f -name '*.php' -print0 | xargs -0 -n1 php -l
+          find src services tests tmpl site/src site/tmpl plugins/user/moysrvphones -type f -name '*.php' -print0 | xargs -0 -n1 php -l
           php -l script.php
-      - name: Joomla manifest XML check
-        run: python3 -c "import xml.etree.ElementTree as ET; ET.parse('com_moysrv_sms.xml')"
+      - name: Joomla manifest XML checks
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          for path in ('com_moysrv_sms.xml', 'plugins/user/moysrvphones/moysrvphones.xml', 'pkg_moysrv_sms.xml'):
+              ET.parse(path)
+              print('XML OK:', path)
+          PY
       - name: Unit tests
         run: php tests/run.php
-      - name: Build Joomla installation ZIP
+      - name: Build unified Joomla package
         run: |
           set -euo pipefail
-          package_dir="${RUNNER_TEMP}/moysrv-sms-package"
-          mkdir -p "${package_dir}"
-          cp com_moysrv_sms.xml script.php "${package_dir}/"
-          cp -a services src sql tmpl site "${package_dir}/"
+          build="${RUNNER_TEMP}/moysrv-sms-build"
+          mkdir -p "${build}/component" "${build}/plugin" "${build}/package/packages"
+
+          cp com_moysrv_sms.xml script.php "${build}/component/"
+          cp -a services src sql tmpl site "${build}/component/"
           (
-            cd "${package_dir}"
-            zip -qr "${GITHUB_WORKSPACE}/com_moysrv_sms-0.4.0.zip" \
+            cd "${build}/component"
+            zip -qr "${build}/package/packages/com_moysrv_sms.zip" \
               com_moysrv_sms.xml script.php services src sql tmpl site
           )
-          unzip -l "${GITHUB_WORKSPACE}/com_moysrv_sms-0.4.0.zip"
+
+          cp plugins/user/moysrvphones/moysrvphones.xml "${build}/plugin/"
+          cp -a plugins/user/moysrvphones/services plugins/user/moysrvphones/src "${build}/plugin/"
+          (
+            cd "${build}/plugin"
+            zip -qr "${build}/package/packages/plg_user_moysrvphones.zip" \
+              moysrvphones.xml services src
+          )
+
+          cp pkg_moysrv_sms.xml "${build}/package/"
+          (
+            cd "${build}/package"
+            zip -qr "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.0.zip" pkg_moysrv_sms.xml packages
+          )
+          unzip -l "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.0.zip"
+          unzip -p "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.0.zip" packages/com_moysrv_sms.zip > "${RUNNER_TEMP}/component.zip"
+          unzip -t "${RUNNER_TEMP}/component.zip"
+          unzip -p "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.0.zip" packages/plg_user_moysrvphones.zip > "${RUNNER_TEMP}/plugin.zip"
+          unzip -t "${RUNNER_TEMP}/plugin.zip"
       - uses: actions/upload-artifact@v4
         with:
-          name: com_moysrv_sms-0.4.0
-          path: com_moysrv_sms-0.4.0.zip
+          name: pkg_moysrv_sms-0.5.0
+          path: pkg_moysrv_sms-0.5.0.zip
           if-no-files-found: error
           retention-days: 14
