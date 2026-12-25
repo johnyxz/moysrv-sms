@@ -72,17 +72,15 @@ final class OtpPolicy
             return 'resend_wait';
         }
 
-        foreach ([
-            'phone_hour' => 'phone_limit',
-            'ip_hour' => 'ip_limit',
-            'account_day' => 'account_limit',
-            'global_day' => 'global_limit',
-        ] as $counter => $reason) {
-            if (($counts[$counter] ?? 0) >= $limits[str_replace(
-                ['phone_hour', 'ip_hour', 'account_day', 'global_day'],
-                ['phone_per_hour', 'ip_per_hour', 'account_per_day', 'global_per_day'],
-                $counter
-            )]) {
+        $checks = [
+            'phone_hour'  => ['phone_per_hour', 'phone_limit'],
+            'ip_hour'     => ['ip_per_hour', 'ip_limit'],
+            'account_day' => ['account_per_day', 'account_limit'],
+            'global_day'  => ['global_per_day', 'global_limit'],
+        ];
+
+        foreach ($checks as $counter => [$limit, $reason]) {
+            if (($counts[$counter] ?? 0) >= $limits[$limit]) {
                 return $reason;
             }
         }
