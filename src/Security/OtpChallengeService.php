@@ -20,6 +20,7 @@ use InvalidArgumentException;
 use RuntimeException;
 use Throwable;
 use MOYSRV\Sms\Transport\HuaweiSmsTransport;
+use MOYSRV\Sms\Transport\HuaweiSmsResult;
 
 final class OtpChallengeService
 {
@@ -301,6 +302,12 @@ final class OtpChallengeService
                 }
 
                 $phonesTable = $this->table('#__moysrv_sms_phones');
+                // Serialize phone additions for the same Joomla account, including
+                // the first phone when the registry has no rows yet.
+                $usersTable = $this->table('#__users');
+                $this->db->setQuery(
+                    'SELECT id FROM ' . $usersTable . ' WHERE id = ' . $userId . ' FOR UPDATE'
+                )->loadResult();
                 $countSql = 'SELECT COUNT(*) FROM ' . $phonesTable
                     . ' WHERE user_id = ' . $userId . ' AND verified_at IS NOT NULL FOR UPDATE';
                 $phoneCount = (int) $this->db->setQuery($countSql)->loadResult();
