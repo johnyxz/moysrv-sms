@@ -7,7 +7,7 @@
  */
 declare(strict_types=1);
 
-namespace MOYSRV\\Sms\\Transport;
+namespace MOYSRV\Sms\Transport;
 
 final class HuaweiSmsResult
 {
