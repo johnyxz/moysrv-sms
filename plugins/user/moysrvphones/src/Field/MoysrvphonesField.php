@@ -181,8 +181,8 @@ final class MoysrvphonesField extends FormField
                 }
             } catch (error) {
                 feedback.className = 'alert alert-warning mt-2';
-                feedback.textContent = 'Ответ сервера не получен. Запрос мог быть принят; не нажимайте отправку повторно. Обновите профиль, чтобы проверить состояние запроса.';
-                button.disabled = false;
+                feedback.textContent = 'Ответ сервера не получен. Запрос мог быть принят; кнопка заблокирована во избежание повторной отправки. Обновите профиль, чтобы проверить состояние запроса.';
+                button.disabled = true;
             }
         });
     };
