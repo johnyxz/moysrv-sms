@@ -10,8 +10,9 @@ namespace MOYSRV\Plugin\User\Moysrvphones\Extension;
 \defined('_JEXEC') or die;
 
 use Joomla\CMS\Factory;
-use Joomla\CMS\Form\Form;
+use Joomla\CMS\Form\FormHelper;
 use Joomla\CMS\Plugin\CMSPlugin;
+use Joomla\CMS\Event\Model\PrepareFormEvent;
 use Joomla\Event\DispatcherInterface;
 use Joomla\Event\Priority;
 use Joomla\Event\SubscriberInterface;
@@ -57,14 +58,26 @@ final class Moysrvphones extends CMSPlugin implements SubscriberInterface
         }
     }
 
-    public function onContentPrepareForm($event): void
+    public function onContentPrepareForm(PrepareFormEvent $event): void
     {
         $form = $event->getForm();
-        if (!$form instanceof Form || $form->getName() !== 'com_users.profile') {
+        $formName = $form->getName();
+        if (!in_array($formName, ['com_users.profile', 'com_users.registration'], true)) {
             return;
         }
 
-        // Do not expose the registry in registration or administrator user forms.
+        // The legacy Joomla phone field must remain usable during registration.
+        // It is profile-only legacy data and is never treated as a verified phone.
+        if ($formName === 'com_users.registration') {
+            if ($form->getField('phone', 'com_fields')) {
+                $form->setFieldAttribute('phone', 'disabled', 'false', 'com_fields');
+                $form->setFieldAttribute('phone', 'readonly', 'false', 'com_fields');
+                $form->setFieldAttribute('phone', 'required', 'true', 'com_fields');
+            }
+            return;
+        }
+
+        // The registry is available only to the authenticated owner in profile editing.
         $identity = Factory::getApplication()->getIdentity();
         if ($identity->guest) {
             return;
@@ -77,7 +90,7 @@ final class Moysrvphones extends CMSPlugin implements SubscriberInterface
             $form->setFieldAttribute('phone', 'required', 'false', 'com_fields');
         }
 
-        Form::addFieldPath(__DIR__ . '/../Field');
+        FormHelper::addFieldPrefix('MOYSRV\\Plugin\\User\\Moysrvphones\\Field');
         $xml = '<form><fields name="moysrv_sms"><fieldset name="moysrv_sms"'
             . ' label="Подтверждённые номера MOYSRV">'
             . '<field name="phone_manager" type="moysrvphones"'
