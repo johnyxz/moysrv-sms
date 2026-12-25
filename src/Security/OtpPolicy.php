@@ -10,7 +10,7 @@
  */
 declare(strict_types=1);
 
-namespace MOYSRV\\Sms\\Security;
+namespace MOYSRV\Sms\Security;
 
 final class OtpPolicy
 {
