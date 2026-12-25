@@ -193,6 +193,7 @@ final class OtpChallengeService
 
             $attempts = (int) $row['attempts'];
             $policy = OtpPolicy::normalizeLimits($this->limits);
+            $policy['max_attempts'] = max(1, (int) $row['max_attempts']);
             $failure = OtpPolicy::afterFailedAttempt($attempts, $policy, $now);
             $newLock = $failure['blocked_until'] > 0
                 ? gmdate('Y-m-d H:i:s', $failure['blocked_until'])
