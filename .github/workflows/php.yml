@@ -73,6 +73,7 @@ jobs:
           assert "Profile SMS request completed" in plugin
           assert "stdout_bytes" in Path('src/Transport/HuaweiSmsTransport.php').read_text()
           assert "stdout_has_huawei_ok" in Path('src/Transport/HuaweiSmsTransport.php').read_text()
+          assert "stdout_has_helper_acceptance" in Path('src/Transport/HuaweiSmsTransport.php').read_text()
           print('Protected AJAX request flow and 120-second resend cooldown OK')
           PY
       - name: Unit tests
