@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<extension type="plugin" group="user" method="upgrade">
+  <name>plg_user_moysrvphones</name>
+  <author>MOYSRV</author>
+  <creationDate>2026-12</creationDate>
+  <license>GPL-2.0-or-later</license>
+  <version>1.0.0</version>
+  <description>Подтверждение и управление номерами телефона в профиле Joomla через MOYSRV SMS.</description>
+  <namespace path="src">MOYSRV\Plugin\User\Moysrvphones</namespace>
+  <files>
+    <folder>services</folder>
+    <folder>src</folder>
+  </files>
+</extension>
