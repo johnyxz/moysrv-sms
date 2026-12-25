@@ -78,10 +78,10 @@ final class OtpChallengeService
             $lastSent = $this->getLastSentAt($phoneHash, $purpose);
             $denial = OtpPolicy::sendDenial(
                 [
-                    'phone_hour' => $phoneCount,
-                    'ip_hour' => $ipCount,
-                    'account_day' => $accountCount,
-                    'global_day' => $globalCount,
+                    'phone_hour' => max(0, $phoneCount - 1),
+                    'ip_hour' => max(0, $ipCount - 1),
+                    'account_day' => max(0, $accountCount - 1),
+                    'global_day' => max(0, $globalCount - 1),
                 ],
                 $policy,
                 ['blocked_until' => $blockedUntil, 'last_sent_at' => $lastSent],
