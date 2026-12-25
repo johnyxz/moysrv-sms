@@ -85,7 +85,7 @@ final class Moysrvphones extends CMSPlugin implements SubscriberInterface
 
         $app = Factory::getApplication();
         $identity = $app->getIdentity();
-        $userId = (int) $user->id;
+        $userId = (int) $user['id'];
 
         // Only the signed-in user may manage their own verified numbers.
         if ($identity->guest || (int) $identity->id !== $userId) {
@@ -101,7 +101,7 @@ final class Moysrvphones extends CMSPlugin implements SubscriberInterface
 
         try {
             $session = $app->getSession();
-            $service = Factory::getContainer()->get(PhoneVerificationService::class);
+            $service = $this->phoneVerificationService();
 
             if ($action === 'request') {
                 $phone = trim((string) ($payload['phone'] ?? ''));
@@ -166,7 +166,7 @@ final class Moysrvphones extends CMSPlugin implements SubscriberInterface
         }
     }
 
-    private static function requestMessage(string $status): string
+    private function phoneVerificationService(): PhoneVerificationService\n    {\n        $db = Factory::getContainer()->get(DatabaseInterface::class);\n        $crypto = (new PhoneCryptoFactory($db))->create();\n        $challenges = new OtpChallengeService($db, $crypto);\n\n        return new PhoneVerificationService($challenges, new HuaweiSmsTransport());\n    }\n\n    private static function requestMessage(string $status): string
     {
         return match ($status) {
             'denied' => 'Запрос отклонён ограничениями защиты от злоупотреблений. Попробуйте позже.',
