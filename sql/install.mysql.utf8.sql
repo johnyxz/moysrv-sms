@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS `#__moysrv_sms_challenges` (
   `ip_hash` CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   `purpose` VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   `code_hash` CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `dispatch_status` VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT 'pending',
   `attempts` SMALLINT UNSIGNED NOT NULL DEFAULT 0,
   `max_attempts` SMALLINT UNSIGNED NOT NULL DEFAULT 5,
   `expires_at` DATETIME NOT NULL,
