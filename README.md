@@ -1,6 +1,6 @@
 # MOYSRV SMS
 
-**Status: WIP — active development. Version 0.4.0 adds an authenticated Joomla site form for requesting and confirming phone-verification OTPs. Normal Joomla password login is unchanged; SMS login and password MFA are not enabled.**
+**Status: WIP — active development. Version 0.5.0 adds a Joomla package containing the SMS component and a user plugin that embeds phone verification into the standard existing-user profile form. Normal Joomla password login is unchanged; SMS login and password MFA are not enabled.**
 
 Open-source Joomla SMS integration using a locally controlled Huawei HiLink modem instead of a commercial SMS gateway API.
 
@@ -14,13 +14,13 @@ This project is being developed for MOYSRV and other Joomla administrators with 
 - Successful phone verification and encrypted phone-registry insertion occur in one database transaction. A maximum of five verified phone numbers per Joomla account is enforced; the first verified number becomes primary.
 - Initial MySQL schema for verified phone registry, OTP challenges, persistent rate limits, audit events and the component-owned SMS crypto secret.
 - Joomla database-backed `PhoneCryptoFactory`: initializes one 32-byte master secret during component installation and never overwrites an existing key.
-- Joomla site MVC form for authenticated users to add a phone, request an OTP and confirm ownership. POST-only controller tasks require a Joomla CSRF token; the account ID is taken from the authenticated Joomla identity, never from form input. Challenge state is bound to the current Joomla session and account.
-- Joomla component manifest, installer lifecycle and DI service provider for crypto, OTP challenge, Huawei transport and phone verification services. Version 0.3.0 adds a schema migration for challenge dispatch state.
+- Joomla user-profile plugin adds an inline phone manager to the standard `com_users.profile` form for authenticated existing users. It lists verified numbers, requests an OTP for an additional number, and confirms the OTP from the same profile form. The Joomla profile save carries the existing CSRF token; the account ID is taken from the authenticated identity and the pending challenge is bound to the Joomla session and account. A maximum of five verified numbers is enforced by the existing transactional service.
+- Joomla component manifest, installer lifecycle and DI service provider for crypto, OTP challenge, Huawei transport and phone verification services. The unified `pkg_moysrv_sms` installer contains both the component and the user-profile plugin.
 - Administrator dashboard for PHP/OpenSSL/proc_open, Huawei helper presence/permissions, SMS database tables, crypto-key metadata and a read-only phone registry. It never displays the secret or sends a test SMS.
 - Architecture, database, security and implementation roadmap documentation.
 - PHP syntax/test workflow for GitHub Actions.
 
-This is still a development repository. The settings UI, MFA plugin, standalone SMS login and production acceptance tests are not complete. The site form is implemented but still requires runtime verification on the target Joomla 6 installation and a real Huawei modem test. Do not enable this on a production site.
+This is still a development repository. The settings UI, MFA plugin, standalone SMS login and production acceptance tests are not complete. The profile plugin and unified package are implemented but still require runtime verification on the target Joomla 6 installation and a real Huawei modem test. Do not enable this on a production site.
 
 ## Core goals
 
