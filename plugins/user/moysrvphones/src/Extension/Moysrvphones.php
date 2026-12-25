@@ -13,6 +13,7 @@ use Joomla\CMS\Factory;
 use Joomla\CMS\Form\Form;
 use Joomla\CMS\Plugin\CMSPlugin;
 use Joomla\Event\DispatcherInterface;
+use Joomla\Event\Priority;
 use Joomla\Event\SubscriberInterface;
 use MOYSRV\Sms\Security\PhoneCryptoFactory;
 use MOYSRV\Sms\Security\PhoneRegistryService;
@@ -31,7 +32,7 @@ final class Moysrvphones extends CMSPlugin implements SubscriberInterface
     public static function getSubscribedEvents(): array
     {
         return [
-            'onContentPrepareForm' => 'onContentPrepareForm',
+            'onContentPrepareForm' => ['onContentPrepareForm', Priority::MIN],
             'onUserAfterSave' => 'onUserAfterSave',
         ];
     }
