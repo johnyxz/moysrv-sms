@@ -51,10 +51,10 @@ jobs:
             zip -qr "${GITHUB_WORKSPACE}/com_moysrv_sms-0.2.0.zip" \
               com_moysrv_sms.xml script.php services src sql tmpl
           )
-          unzip -l "${GITHUB_WORKSPACE}/com_moysrv_sms-0.1.1.zip"
+          unzip -l "${GITHUB_WORKSPACE}/com_moysrv_sms-0.2.0.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: com_moysrv_sms-0.2.0
-          path: com_moysrv_sms-0.1.1.zip
+          path: com_moysrv_sms-0.2.0.zip
           if-no-files-found: error
           retention-days: 14
