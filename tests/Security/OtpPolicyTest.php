@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../../src/Security/OtpPolicy.php';
 
-use MOYSRV\\Sms\\Security\\OtpPolicy;
+use MOYSRV\Sms\Security\OtpPolicy;
 
 function policyExpect(bool $condition, string $label): void
 {
