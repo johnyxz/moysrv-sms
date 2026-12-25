@@ -13,7 +13,7 @@ declare(strict_types=1);
 namespace MOYSRV\Sms\Transport;
 
 use InvalidArgumentException;
-use Joomla\\CMS\\Log\\Log;
+use Joomla\CMS\Log\Log;
 
 final class HuaweiSmsTransport
 {
@@ -232,7 +232,7 @@ final class HuaweiSmsTransport
                     : Log::INFO,
                 'com_moysrv_sms'
             );
-        } catch (\\Throwable) {
+        } catch (\Throwable) {
             // Diagnostics must never interrupt an SMS operation.
         }
     }
