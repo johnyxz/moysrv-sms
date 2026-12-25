@@ -11,10 +11,10 @@
  */
 declare(strict_types=1);
 
-namespace MOYSRV\\Sms\\Transport;
+namespace MOYSRV\Sms\Transport;
 
 use InvalidArgumentException;
-use Joomla\\CMS\\Log\\Log;
+use Joomla\CMS\Log\Log;
 
 final class HuaweiSmsTransport
 {
@@ -56,7 +56,7 @@ final class HuaweiSmsTransport
 
         $this->helper = $helper;
         $this->timeoutSeconds = $timeoutSeconds;
-        $country = preg_replace('/\\D+/', '', $defaultCountryCode);
+        $country = preg_replace('/\D+/', '', $defaultCountryCode);
         if (!is_string($country) || $country === '' || strlen($country) > 3) {
             throw new InvalidArgumentException('Default country code is invalid.');
         }
@@ -75,12 +75,12 @@ final class HuaweiSmsTransport
      */
     public static function normalizePhone(string $phone, string $defaultCountryCode = '7'): string
     {
-        $digits = preg_replace('/\\D+/', '', trim($phone));
+        $digits = preg_replace('/\D+/', '', trim($phone));
         if (!is_string($digits) || $digits === '') {
             throw new InvalidArgumentException('Phone number is empty.');
         }
 
-        $country = preg_replace('/\\D+/', '', $defaultCountryCode);
+        $country = preg_replace('/\D+/', '', $defaultCountryCode);
         if (!is_string($country) || $country === '' || strlen($country) > 3) {
             throw new InvalidArgumentException('Default country code is invalid.');
         }
@@ -106,7 +106,7 @@ final class HuaweiSmsTransport
      */
     public static function isRetryableBusyResponse(string $output): bool
     {
-        return preg_match('/<code>\\s*113004\\s*<\\/code>|\\b113004\\b/i', $output) === 1;
+        return preg_match('/<code>\s*113004\s*<\/code>|\b113004\b/i', $output) === 1;
     }
 
     public function send(string $phone, string $message, bool $enabled = true, bool $testMode = false): HuaweiSmsResult
@@ -162,7 +162,7 @@ final class HuaweiSmsTransport
         }
 
         $number = self::normalizePhone($phone, $this->defaultCountryCode);
-        $cleanMessage = trim(str_replace(["\\0", "\\r"], '', $message));
+        $cleanMessage = trim(str_replace(["\0", "\r"], '', $message));
         if ($cleanMessage === '') {
             throw new InvalidArgumentException('SMS message is empty.');
         }
@@ -240,7 +240,7 @@ final class HuaweiSmsTransport
         if ($closeCode < 0 && $observedExitCode !== null) {
             $closeCode = $observedExitCode;
         }
-        $retryable = self::isRetryableBusyResponse($stdout . "\\n" . $stderr);
+        $retryable = self::isRetryableBusyResponse($stdout . "\n" . $stderr);
         $diagnostics = [
             'recipient' => self::maskPhone($number),
             'duration_ms' => (int) round((microtime(true) - $startedAt) * 1000),
@@ -368,7 +368,7 @@ final class HuaweiSmsTransport
                     : Log::INFO,
                 'com_moysrv_sms'
             );
-        } catch (\\Throwable) {
+        } catch (\Throwable) {
             // Diagnostics must never interrupt an SMS operation.
         }
     }
