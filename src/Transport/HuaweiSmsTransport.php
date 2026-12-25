@@ -18,10 +18,12 @@ final class HuaweiSmsTransport
 {
     private string $helper;
     private int $timeoutSeconds;
+    private string $defaultCountryCode;
 
     public function __construct(
         string $helper = '/usr/local/bin/huawei-sms',
-        int $timeoutSeconds = 20
+        int $timeoutSeconds = 20,
+        string $defaultCountryCode = '7'
     ) {
         if ($timeoutSeconds < 1 || $timeoutSeconds > 120) {
             throw new InvalidArgumentException('Timeout must be between 1 and 120 seconds.');
@@ -29,6 +31,11 @@ final class HuaweiSmsTransport
 
         $this->helper = $helper;
         $this->timeoutSeconds = $timeoutSeconds;
+        $country = preg_replace('/\\D+/', '', $defaultCountryCode);
+        if (!is_string($country) || $country === '' || strlen($country) > 3) {
+            throw new InvalidArgumentException('Default country code is invalid.');
+        }
+        $this->defaultCountryCode = $country;
     }
 
     /**
@@ -68,7 +75,7 @@ final class HuaweiSmsTransport
             return new HuaweiSmsResult(HuaweiSmsResult::DISABLED, 'SMS gateway is disabled.');
         }
 
-        $number = self::normalizePhone($phone);
+        $number = self::normalizePhone($phone, $this->defaultCountryCode);
         $cleanMessage = trim(str_replace(["\0", "\r"], '', $message));
         if ($cleanMessage === '') {
             throw new InvalidArgumentException('SMS message is empty.');
