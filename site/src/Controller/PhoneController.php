@@ -29,6 +29,12 @@ final class PhoneController extends BaseController
         $app = Factory::getApplication();
         $this->requirePostAndUser();
 
+        $session = $app->getSession();
+        // A new request supersedes any previous pending challenge in this session.
+        $session->set(self::SESSION_CHALLENGE, '');
+        $session->set(self::SESSION_PHONE, '');
+        $session->set(self::SESSION_USER, 0);
+
         $phone = trim($app->input->post->getString('phone', ''));
         if ($phone === '' || strlen($phone) > 40) {
             $app->enqueueMessage('Укажите корректный номер телефона.', 'warning');

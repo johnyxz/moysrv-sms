@@ -312,6 +312,21 @@ final class OtpChallengeService
                     . ' WHERE user_id = ' . $userId . ' AND verified_at IS NOT NULL';
                 $phoneCount = (int) $this->db->setQuery($countSql)->loadResult();
                 if ($phoneCount >= 5) {
+                    // The OTP has already been proven valid. Consume it even
+                    // though the account cannot accept another phone number.
+                    $consume = 'UPDATE ' . $this->table(self::CHALLENGE_TABLE)
+                        . ' SET consumed_at = ' . $this->db->quote($nowSql)
+                        . ' WHERE id = ' . $this->db->quote($challengeId) . ' AND consumed_at IS NULL';
+                    $this->db->setQuery($consume)->execute();
+                    $this->audit(
+                        'phone_limit_reached',
+                        $userId,
+                        (string) $row['phone_hash'],
+                        (string) $row['ip_hash'],
+                        'limit_reached',
+                        ['limit' => 5],
+                        $nowSql
+                    );
                     $this->db->transactionCommit();
                     return ['status' => 'phone_limit'];
                 }
