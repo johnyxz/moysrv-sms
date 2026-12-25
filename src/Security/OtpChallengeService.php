@@ -309,7 +309,7 @@ final class OtpChallengeService
                     'SELECT id FROM ' . $usersTable . ' WHERE id = ' . $userId . ' FOR UPDATE'
                 )->loadResult();
                 $countSql = 'SELECT COUNT(*) FROM ' . $phonesTable
-                    . ' WHERE user_id = ' . $userId . ' AND verified_at IS NOT NULL FOR UPDATE';
+                    . ' WHERE user_id = ' . $userId . ' AND verified_at IS NOT NULL';
                 $phoneCount = (int) $this->db->setQuery($countSql)->loadResult();
                 if ($phoneCount >= 5) {
                     $this->db->transactionCommit();
@@ -320,8 +320,22 @@ final class OtpChallengeService
                     . ' WHERE phone_hash = ' . $this->db->quote($phoneHash) . ' LIMIT 1 FOR UPDATE';
                 $existingUser = $this->db->setQuery($existingSql)->loadResult();
                 if ($existingUser !== null && $existingUser !== false) {
+                    $update = 'UPDATE ' . $this->table(self::CHALLENGE_TABLE)
+                        . ' SET consumed_at = ' . $this->db->quote($nowSql)
+                        . ' WHERE id = ' . $this->db->quote($challengeId) . ' AND consumed_at IS NULL';
+                    $this->db->setQuery($update)->execute();
+                    $sameAccount = (int) $existingUser === $userId;
+                    $this->audit(
+                        $sameAccount ? 'phone_already_registered' : 'phone_registration_conflict',
+                        $userId,
+                        (string) $row['phone_hash'],
+                        (string) $row['ip_hash'],
+                        $sameAccount ? 'already_registered' : 'unavailable',
+                        [],
+                        $nowSql
+                    );
                     $this->db->transactionCommit();
-                    return ['status' => (int) $existingUser === $userId ? 'already_registered' : 'phone_unavailable'];
+                    return ['status' => $sameAccount ? 'already_registered' : 'phone_unavailable'];
                 }
 
                 $primary = $phoneCount === 0 ? 1 : 0;
