@@ -180,6 +180,11 @@ final class Moysrvphones extends CMSPlugin implements SubscriberInterface
                 'message' => self::requestMessage($status),
             ]);
         } catch (Throwable $e) {
+            Log::add(
+                'Profile SMS AJAX failed; exception=' . get_class($e),
+                Log::ERROR,
+                'com_moysrv_sms'
+            );
             $event->addResult([
                 'status' => 'error',
                 'message' => 'Не удалось выполнить запрос SMS. Проверьте состояние MOYSRV SMS.',
