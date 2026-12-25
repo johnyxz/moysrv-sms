@@ -13,6 +13,7 @@ $sharedSource = dirname(__DIR__) . '/src';
 foreach ([
     '/Security/PhoneCrypto.php',
     '/Security/PhoneCryptoFactory.php',
+    '/Security/PhoneRegistryService.php',
     '/Security/OtpPolicy.php',
     '/Security/OtpChallengeService.php',
     '/Security/PhoneVerificationService.php',
@@ -33,6 +34,7 @@ use Joomla\DI\Container;
 use Joomla\DI\ServiceProviderInterface;
 use MOYSRV\Sms\Security\PhoneCrypto;
 use MOYSRV\Sms\Security\PhoneCryptoFactory;
+use MOYSRV\Sms\Security\PhoneRegistryService;
 use MOYSRV\Sms\Security\OtpChallengeService;
 use MOYSRV\Sms\Security\PhoneVerificationService;
 use MOYSRV\Sms\Transport\HuaweiSmsTransport;
@@ -57,6 +59,12 @@ return new class () implements ServiceProviderInterface {
             PhoneCrypto::class,
             static fn (Container $container): PhoneCrypto =>
                 $container->get(PhoneCryptoFactory::class)->create()
+        );
+
+        $container->set(
+            PhoneRegistryService::class,
+            static fn (Container $container): PhoneRegistryService =>
+                new PhoneRegistryService($container->get(DatabaseInterface::class))
         );
 
         $container->set(
