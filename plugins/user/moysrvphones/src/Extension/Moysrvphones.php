@@ -5,24 +5,24 @@
  */
 declare(strict_types=1);
 
-namespace MOYSRV\\Plugin\\User\\Moysrvphones\\Extension;
+namespace MOYSRV\Plugin\User\Moysrvphones\Extension;
 
-\\defined('_JEXEC') or die;
+\defined('_JEXEC') or die;
 
-use Joomla\\CMS\\Factory;
-use Joomla\\CMS\\Form\\FormHelper;
-use Joomla\\CMS\\Plugin\\CMSPlugin;
-use Joomla\\CMS\\Event\\Model\\PrepareFormEvent;
-use Joomla\\CMS\\Session\\Session;
-use Joomla\\Event\\DispatcherInterface;
-use Joomla\\Event\\Priority;
-use Joomla\\Event\\SubscriberInterface;
-use MOYSRV\\Sms\\Security\\PhoneCryptoFactory;
-use MOYSRV\\Sms\\Security\\PhoneRegistryService;
-use MOYSRV\\Sms\\Security\\OtpChallengeService;
-use MOYSRV\\Sms\\Security\\PhoneVerificationService;
-use MOYSRV\\Sms\\Transport\\HuaweiSmsTransport;
-use Joomla\\Database\\DatabaseInterface;
+use Joomla\CMS\Factory;
+use Joomla\CMS\Form\FormHelper;
+use Joomla\CMS\Plugin\CMSPlugin;
+use Joomla\CMS\Event\Model\PrepareFormEvent;
+use Joomla\CMS\Session\Session;
+use Joomla\Event\DispatcherInterface;
+use Joomla\Event\Priority;
+use Joomla\Event\SubscriberInterface;
+use MOYSRV\Sms\Security\PhoneCryptoFactory;
+use MOYSRV\Sms\Security\PhoneRegistryService;
+use MOYSRV\Sms\Security\OtpChallengeService;
+use MOYSRV\Sms\Security\PhoneVerificationService;
+use MOYSRV\Sms\Transport\HuaweiSmsTransport;
+use Joomla\Database\DatabaseInterface;
 use Throwable;
 
 final class Moysrvphones extends CMSPlugin implements SubscriberInterface
