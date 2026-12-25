@@ -13,9 +13,12 @@ declare(strict_types=1);
 namespace MOYSRV\Sms\Transport;
 
 use InvalidArgumentException;
+use Joomla\\CMS\\Log\\Log;
 
 final class HuaweiSmsTransport
 {
+    private static bool $loggerConfigured = false;
+
     private string $helper;
     private int $timeoutSeconds;
     private string $defaultCountryCode;
@@ -72,6 +75,7 @@ final class HuaweiSmsTransport
     public function send(string $phone, string $message, bool $enabled = true, bool $testMode = false): HuaweiSmsResult
     {
         if (!$enabled) {
+            self::audit('transport_disabled', ['status' => HuaweiSmsResult::DISABLED]);
             return new HuaweiSmsResult(HuaweiSmsResult::DISABLED, 'SMS gateway is disabled.');
         }
 
@@ -85,6 +89,7 @@ final class HuaweiSmsTransport
         }
 
         if ($testMode) {
+            self::audit('transport_test_mode', ['recipient' => self::maskPhone($number), 'status' => HuaweiSmsResult::ACCEPTED]);
             return new HuaweiSmsResult(
                 HuaweiSmsResult::ACCEPTED,
                 'TEST MODE: message validated but not sent.'
@@ -92,6 +97,7 @@ final class HuaweiSmsTransport
         }
 
         if (!is_file($this->helper) || !is_executable($this->helper)) {
+            self::audit('helper_unavailable', ['recipient' => self::maskPhone($number), 'status' => HuaweiSmsResult::REJECTED]);
             return new HuaweiSmsResult(HuaweiSmsResult::REJECTED, 'Huawei SMS helper is missing or not executable.');
         }
 
@@ -102,8 +108,10 @@ final class HuaweiSmsTransport
         ];
 
         // Array command: arguments are passed directly; no shell interpolation.
+        $startedAt = microtime(true);
         $process = @proc_open([$this->helper, '+' . $number, $cleanMessage], $descriptors, $pipes);
         if (!is_resource($process)) {
+            self::audit('helper_start_failed', ['recipient' => self::maskPhone($number), 'status' => HuaweiSmsResult::REJECTED]);
             return new HuaweiSmsResult(HuaweiSmsResult::REJECTED, 'Unable to start Huawei SMS helper.');
         }
 
@@ -153,7 +161,17 @@ final class HuaweiSmsTransport
         if ($closeCode < 0 && $observedExitCode !== null) {
             $closeCode = $observedExitCode;
         }
+        $diagnostics = [
+            'recipient' => self::maskPhone($number),
+            'duration_ms' => (int) round((microtime(true) - $startedAt) * 1000),
+            'exit_code' => $closeCode,
+            'stdout_bytes' => strlen($stdout),
+            'stderr_bytes' => strlen($stderr),
+            'stdout_has_huawei_ok' => str_contains($stdout, '<response>OK</response>'),
+        ];
+
         if ($timedOut) {
+            self::audit('helper_timeout', $diagnostics + ['status' => HuaweiSmsResult::UNKNOWN]);
             return new HuaweiSmsResult(
                 HuaweiSmsResult::UNKNOWN,
                 'Helper timed out; delivery outcome is unknown. Do not retry automatically.'
@@ -161,6 +179,7 @@ final class HuaweiSmsTransport
         }
 
         if ($closeCode === 0) {
+            self::audit('helper_finished', $diagnostics + ['status' => HuaweiSmsResult::ACCEPTED]);
             return new HuaweiSmsResult(
                 HuaweiSmsResult::ACCEPTED,
                 'Huawei helper accepted the request; handset delivery is not confirmed.',
@@ -169,16 +188,57 @@ final class HuaweiSmsTransport
         }
 
         if ($closeCode < 0) {
+            self::audit('helper_exit_unknown', $diagnostics + ['status' => HuaweiSmsResult::UNKNOWN]);
             return new HuaweiSmsResult(
                 HuaweiSmsResult::UNKNOWN,
                 'Helper ended without a reliable exit status. Do not retry automatically.'
             );
         }
 
+        self::audit('helper_rejected', $diagnostics + ['status' => HuaweiSmsResult::REJECTED]);
         return new HuaweiSmsResult(
             HuaweiSmsResult::REJECTED,
             'Huawei helper rejected the request (exit ' . $closeCode . ').',
             $closeCode
         );
+    }
+
+    /**
+     * Write transport diagnostics without logging the phone, OTP or SMS body.
+     *
+     * @param array<string,int|string|bool|null> $context
+     */
+    private static function audit(string $event, array $context): void
+    {
+        if (!class_exists(Log::class)) {
+            return;
+        }
+
+        try {
+            if (!self::$loggerConfigured) {
+                Log::addLogger(
+                    ['text_file' => 'moysrv_sms.php'],
+                    Log::ALL,
+                    ['com_moysrv_sms']
+                );
+                self::$loggerConfigured = true;
+            }
+
+            $safe = ['event' => $event] + $context;
+            Log::add(
+                'SMS transport: ' . json_encode($safe, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                in_array($event, ['helper_rejected', 'helper_timeout', 'helper_start_failed', 'helper_unavailable'], true)
+                    ? Log::WARNING
+                    : Log::INFO,
+                'com_moysrv_sms'
+            );
+        } catch (\\Throwable) {
+            // Diagnostics must never interrupt an SMS operation.
+        }
+    }
+
+    private static function maskPhone(string $digits): string
+    {
+        return '***' . substr($digits, -4);
     }
 }
