@@ -35,7 +35,7 @@ IP addresses used for abuse-control aggregation are validated and converted to k
 
 The implemented primitive accepts exactly six decimal digits and binds the HMAC to purpose and Joomla account ID. Verification uses `hash_equals`. OTP plaintext must exist only in process memory long enough to compose the outgoing SMS; never persist it or include it in logs.
 
-The database service still needs a separate implementation of atomic issue/verify, persistent rate-limit counters, account/phone/IP blocks, expiry and consumed-state enforcement. The upstream kwtSMS OTP service is retained only as an audit reference and is not approved unchanged for production.
+The first database-backed implementation is `OtpChallengeService`. It creates account-bound `phone_verify` and `mfa` challenges, stores only the purpose/account-bound OTP HMAC, and verifies under a row lock before consuming the challenge. It uses UTC hourly/daily rate-limit buckets for phone, IP, account and global scopes; failed attempts update the challenge and persist phone/IP/account lockouts. Audit rows contain hashes and non-secret result metadata only. The service deliberately does not send SMS: transport dispatch, accepted/rejected/unknown handling, and invalidation on failed dispatch must be integrated by the Joomla user flow. Standalone SMS login is excluded until a separate phone-to-account resolution flow is designed. The upstream kwtSMS OTP service remains an audit reference and is not approved unchanged for production.
 
 ## Huawei transport
 
