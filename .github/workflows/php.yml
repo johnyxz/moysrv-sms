@@ -39,3 +39,22 @@ jobs:
         run: python3 -c "import xml.etree.ElementTree as ET; ET.parse('com_moysrv_sms.xml')"
       - name: Unit tests
         run: php tests/run.php
+      - name: Build Joomla installation ZIP
+        run: |
+          set -euo pipefail
+          package_dir="${RUNNER_TEMP}/moysrv-sms-package"
+          mkdir -p "${package_dir}"
+          cp com_moysrv_sms.xml script.php "${package_dir}/"
+          cp -a services src sql "${package_dir}/"
+          (
+            cd "${package_dir}"
+            zip -qr "${GITHUB_WORKSPACE}/com_moysrv_sms-0.1.0.zip" \
+              com_moysrv_sms.xml script.php services src sql
+          )
+          unzip -l "${GITHUB_WORKSPACE}/com_moysrv_sms-0.1.0.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: com_moysrv_sms-0.1.0
+          path: com_moysrv_sms-0.1.0.zip
+          if-no-files-found: error
+          retention-days: 14
