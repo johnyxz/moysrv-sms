@@ -26,7 +26,11 @@ final class HtmlView extends BaseHtmlView
         $container = Factory::getContainer();
         $db = $container->get(DatabaseInterface::class);
         $this->report = (new Diagnostics($db))->getReport();
-        $this->phones = (new PhoneRegistry($db, $container->get(PhoneCrypto::class)))->listRecent();
+        try {
+            $this->phones = (new PhoneRegistry($db, $container->get(PhoneCrypto::class)))->listRecent();
+        } catch (\\Throwable $e) {
+            $this->phones = ['rows' => [], 'error' => 'Не удалось загрузить криптографический ключ для расшифровки телефонов. Проверьте состояние секрета и резервную копию.'];
+        }
 
         parent::display($tpl);
     }
