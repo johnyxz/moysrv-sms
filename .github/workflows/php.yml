@@ -32,7 +32,9 @@ jobs:
           set -euo pipefail
           find src services tests tmpl site/src site/tmpl plugins/user/moysrvphones -type f -name '*.php' -print0 | xargs -0 -n1 php -l
           php -l script.php
-      - name: Joomla profile plugin syntax check\n        run: php -l plugins/user/moysrvphones/src/Extension/Moysrvphones.php\n      - name: Joomla manifest XML checks
+      - name: Joomla profile plugin syntax check
+        run: php -l plugins/user/moysrvphones/src/Extension/Moysrvphones.php
+      - name: Joomla manifest XML checks
         run: |
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
