@@ -13,7 +13,6 @@ declare(strict_types=1);
 namespace MOYSRV\Sms\Transport;
 
 use InvalidArgumentException;
-use RuntimeException;
 
 final class HuaweiSmsTransport
 {
@@ -109,6 +108,7 @@ final class HuaweiSmsTransport
         $stderr = '';
         $deadline = microtime(true) + $this->timeoutSeconds;
         $timedOut = false;
+        $observedExitCode = null;
 
         try {
             while (true) {
@@ -117,6 +117,9 @@ final class HuaweiSmsTransport
                 $stderr .= (string) stream_get_contents($pipes[2]);
 
                 if (!$status['running']) {
+                    $observedExitCode = is_int($status['exitcode']) && $status['exitcode'] >= 0
+                        ? $status['exitcode']
+                        : null;
                     break;
                 }
                 if (microtime(true) >= $deadline) {
@@ -140,6 +143,9 @@ final class HuaweiSmsTransport
         }
 
         $closeCode = proc_close($process);
+        if ($closeCode < 0 && $observedExitCode !== null) {
+            $closeCode = $observedExitCode;
+        }
         if ($timedOut) {
             return new HuaweiSmsResult(
                 HuaweiSmsResult::UNKNOWN,
