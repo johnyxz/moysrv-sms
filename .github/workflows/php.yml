@@ -61,6 +61,7 @@ jobs:
           field = Path('plugins/user/moysrvphones/src/Field/MoysrvphonesField.php').read_text()
           assert "'onAjaxMoysrvphones' => 'onAjaxMoysrvphones'" in plugin
           assert "Session::checkToken('post')" in plugin
+          assert "AjaxEvent $event" in plugin and "$event->addResult" in plugin
           assert "$identity->guest" in plugin
           assert "type=\"button\"" in field
           assert "option=com_ajax&plugin=moysrvphones&group=user&format=json" in field
