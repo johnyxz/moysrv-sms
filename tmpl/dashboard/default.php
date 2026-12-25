@@ -4,9 +4,9 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
-\\defined('_JEXEC') or die;
+\defined('_JEXEC') or die;
 
-use Joomla\\CMS\\HTML\\HTMLHelper;
+use Joomla\CMS\HTML\HTMLHelper;
 
 HTMLHelper::_('behavior.core');
 
