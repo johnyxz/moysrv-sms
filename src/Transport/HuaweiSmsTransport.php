@@ -49,8 +49,8 @@ final class HuaweiSmsTransport
 
         if (str_starts_with($digits, '00')) {
             $digits = substr($digits, 2);
-        } elseif (strlen($digits) === 10 && $country === '7') {
-            $digits = '7' . $digits;
+        } elseif (strlen($digits) === 10) {
+            $digits = $country . $digits;
         } elseif (strlen($digits) === 11 && $country === '7' && $digits[0] === '8') {
             $digits = '7' . substr($digits, 1);
         }
