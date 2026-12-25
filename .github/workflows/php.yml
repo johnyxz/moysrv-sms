@@ -4,11 +4,19 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
+      # Use the advertised branch/PR ref. Fetching github.sha directly can fail
+      # on repositories whose object IDs are not advertised as remote refs.
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 1
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.2'
