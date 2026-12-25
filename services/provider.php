@@ -15,6 +15,7 @@ foreach ([
     '/Security/PhoneCryptoFactory.php',
     '/Security/OtpPolicy.php',
     '/Security/OtpChallengeService.php',
+    '/Security/PhoneVerificationService.php',
     '/Transport/HuaweiSmsResult.php',
     '/Transport/HuaweiSmsTransport.php',
 ] as $sharedFile) {
@@ -33,6 +34,8 @@ use Joomla\DI\ServiceProviderInterface;
 use MOYSRV\Sms\Security\PhoneCrypto;
 use MOYSRV\Sms\Security\PhoneCryptoFactory;
 use MOYSRV\Sms\Security\OtpChallengeService;
+use MOYSRV\Sms\Security\PhoneVerificationService;
+use MOYSRV\Sms\Transport\HuaweiSmsTransport;
 
 return new class () implements ServiceProviderInterface {
     public function register(Container $container): void
@@ -57,11 +60,25 @@ return new class () implements ServiceProviderInterface {
         );
 
         $container->set(
+            HuaweiSmsTransport::class,
+            static fn (): HuaweiSmsTransport => new HuaweiSmsTransport()
+        );
+
+        $container->set(
             OtpChallengeService::class,
             static fn (Container $container): OtpChallengeService =>
                 new OtpChallengeService(
                     $container->get(DatabaseInterface::class),
                     $container->get(PhoneCrypto::class)
+                )
+        );
+
+        $container->set(
+            PhoneVerificationService::class,
+            static fn (Container $container): PhoneVerificationService =>
+                new PhoneVerificationService(
+                    $container->get(OtpChallengeService::class),
+                    $container->get(HuaweiSmsTransport::class)
                 )
         );
 
