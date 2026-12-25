@@ -6,6 +6,20 @@
  */
 \defined('_JEXEC') or die;
 
+// Joomla's component PSR-4 map covers the Administrator namespace only.
+// These shared domain classes use the root MOYSRV\Sms namespace, so load
+// them explicitly from the installed component directory.
+$sharedSource = dirname(__DIR__) . '/src';
+foreach ([
+    '/Security/PhoneCrypto.php',
+    '/Security/PhoneCryptoFactory.php',
+    '/Security/OtpPolicy.php',
+    '/Transport/HuaweiSmsResult.php',
+    '/Transport/HuaweiSmsTransport.php',
+] as $sharedFile) {
+    require_once $sharedSource . $sharedFile;
+}
+
 use Joomla\CMS\Dispatcher\ComponentDispatcherFactoryInterface;
 use Joomla\CMS\Extension\ComponentInterface;
 use Joomla\CMS\Extension\MVCComponent;
