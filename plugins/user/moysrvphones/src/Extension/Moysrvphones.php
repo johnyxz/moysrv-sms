@@ -65,8 +65,7 @@ final class Moysrvphones extends CMSPlugin implements SubscriberInterface
             return;
         }
 
-        Form::addFieldPath(__DIR__ . '/../Field');
-        $xml = '<form><fields name="moysrv_sms"><fieldset name="moysrv_sms"'
+        // The existing Joomla custom user field `phone` is legacy profile data, not a verified number.\n        // Hide it in profile editing without deleting its stored value; verified numbers live only in MOYSRV registry.\n        if ($form->getField('phone', 'com_fields')) {\n            $form->setFieldAttribute('phone', 'type', 'hidden', 'com_fields');\n            $form->setFieldAttribute('phone', 'required', 'false', 'com_fields');\n        }\n\n        Form::addFieldPath(__DIR__ . '/../Field');\n        $xml = '<form><fields name="moysrv_sms"><fieldset name="moysrv_sms"'
             . ' label="Подтверждённые номера MOYSRV">'
             . '<field name="phone_manager" type="moysrvphones"'
             . ' label="Управление подтверждёнными номерами" /></fieldset></fields></form>';
