@@ -7,8 +7,8 @@
   <version>1.0.3</version>
   <description>Подтверждение и управление номерами телефона в профиле Joomla через MOYSRV SMS.</description>
   <namespace path="src">MOYSRV\Plugin\User\Moysrvphones</namespace>
+  <scriptfile>script.php</scriptfile>
   <files>
-    <filename>script.php</filename>
     <folder plugin="moysrvphones">services</folder>
     <folder>src</folder>
   </files>
