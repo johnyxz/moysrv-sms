@@ -39,7 +39,9 @@ jobs:
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
           for path in ('com_moysrv_sms.xml', 'plugins/user/moysrvphones/moysrvphones.xml', 'pkg_moysrv_sms.xml'):
-              ET.parse(path)
+              root = ET.parse(path).getroot()
+              if path.endswith('moysrvphones.xml'):
+                  assert root.findtext('element') == 'moysrvphones', 'Plugin manifest must declare its element'
               print('XML OK:', path)
           PY
       - name: Profile plugin and registry syntax checks
@@ -74,16 +76,16 @@ jobs:
           cp pkg_moysrv_sms.xml "${build}/package/"
           (
             cd "${build}/package"
-            zip -qr "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.0.zip" pkg_moysrv_sms.xml packages
+            zip -qr "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.1.zip" pkg_moysrv_sms.xml packages
           )
-          unzip -l "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.0.zip"
-          unzip -p "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.0.zip" packages/com_moysrv_sms.zip > "${RUNNER_TEMP}/component.zip"
+          unzip -l "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.1.zip"
+          unzip -p "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.1.zip" packages/com_moysrv_sms.zip > "${RUNNER_TEMP}/component.zip"
           unzip -t "${RUNNER_TEMP}/component.zip"
-          unzip -p "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.0.zip" packages/plg_user_moysrvphones.zip > "${RUNNER_TEMP}/plugin.zip"
+          unzip -p "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.1.zip" packages/plg_user_moysrvphones.zip > "${RUNNER_TEMP}/plugin.zip"
           unzip -t "${RUNNER_TEMP}/plugin.zip"
       - uses: actions/upload-artifact@v4
         with:
-          name: pkg_moysrv_sms-0.5.0
-          path: pkg_moysrv_sms-0.5.0.zip
+          name: pkg_moysrv_sms-0.5.1
+          path: pkg_moysrv_sms-0.5.1.zip
           if-no-files-found: error
           retention-days: 14
