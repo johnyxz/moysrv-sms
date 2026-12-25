@@ -102,7 +102,7 @@ final class OtpChallengeService
             $codeHash = $this->crypto->otpHash($code, $purpose, $userId);
 
             $sql = 'INSERT INTO ' . $this->table(self::CHALLENGE_TABLE)
-                . ' (id, user_id, phone_hash, ip_hash, purpose, code_hash, attempts, max_attempts, expires_at, consumed_at, locked_until, created_at)'
+                . ' (id, user_id, phone_hash, ip_hash, purpose, code_hash, dispatch_status, attempts, max_attempts, expires_at, consumed_at, locked_until, created_at)'
                 . ' VALUES (' . implode(', ', [
                     $this->db->quote($challengeId),
                     (string) $userId,
@@ -110,6 +110,7 @@ final class OtpChallengeService
                     $this->db->quote($ipHash),
                     $this->db->quote($purpose),
                     $this->db->quote($codeHash),
+                    $this->db->quote('pending'),
                     '0',
                     (string) $policy['max_attempts'],
                     $this->db->quote($expiresAt),
@@ -139,19 +140,87 @@ final class OtpChallengeService
      *
      * @return array{status:string,remaining_attempts?:int}
      */
-    public function verify(string $challengeId, int $userId, string $code, string $purpose): array
+    public function recordDispatchResult(string $challengeId, int $userId, string $status): array
     {
-        if ($userId < 1 || !in_array($purpose, self::PURPOSES, true)) {
-            return ['status' => 'invalid'];
-        }
-        if (!preg_match('/^[0-9]{6}$/D', $code)) {
+        $allowed = [HuaweiSmsResult::ACCEPTED, HuaweiSmsResult::REJECTED, HuaweiSmsResult::UNKNOWN, HuaweiSmsResult::DISABLED];
+        if ($userId < 1 || !in_array($status, $allowed, true)) {
             return ['status' => 'invalid'];
         }
 
         $this->db->transactionStart();
-
         try {
-            $sql = 'SELECT id, user_id, phone_hash, ip_hash, purpose, code_hash, attempts, max_attempts,'
+            $query = 'SELECT phone_hash, ip_hash, dispatch_status, consumed_at FROM '
+                . $this->table(self::CHALLENGE_TABLE)
+                . ' WHERE id = ' . $this->db->quote($challengeId)
+                . ' AND user_id = ' . $userId . ' FOR UPDATE';
+            $row = $this->db->setQuery($query)->loadAssoc();
+            if (!is_array($row) || $row['dispatch_status'] !== 'pending' || $row['consumed_at'] !== null) {
+                $this->db->transactionCommit();
+                return ['status' => 'invalid'];
+            }
+
+            $nowSql = gmdate('Y-m-d H:i:s');
+            $terminal = in_array($status, [HuaweiSmsResult::REJECTED, HuaweiSmsResult::DISABLED], true);
+            $update = 'UPDATE ' . $this->table(self::CHALLENGE_TABLE)
+                . ' SET dispatch_status = ' . $this->db->quote($status)
+                . ($terminal ? ', consumed_at = ' . $this->db->quote($nowSql) : '')
+                . ' WHERE id = ' . $this->db->quote($challengeId);
+            $this->db->setQuery($update)->execute();
+
+            $this->audit(
+                'otp_dispatch_' . $status,
+                $userId,
+                (string) $row['phone_hash'],
+                (string) $row['ip_hash'],
+                $status,
+                [],
+                $nowSql
+            );
+            $this->db->transactionCommit();
+
+            return ['status' => $status];
+        } catch (Throwable $e) {
+            $this->db->transactionRollback();
+            throw new RuntimeException('Unable to record OTP dispatch result.', 0, $e);
+        }
+    }
+
+    public function verify(string $challengeId, int $userId, string $code, string $purpose): array
+    {
+        return $this->verifyInternal($challengeId, $userId, $code, $purpose, null);
+    }
+
+    public function verifyAndRegisterPhone(
+        string $challengeId,
+        int $userId,
+        string $code,
+        string $phone
+    ): array {
+        $normalizedPhone = HuaweiSmsTransport::normalizePhone($phone);
+        return $this->verifyInternal($challengeId, $userId, $code, 'phone_verify', $normalizedPhone);
+    }
+
+    /**
+     * Verification and phone insertion share one DB transaction. A successful
+     * OTP is consumed only if the verified phone can also be committed.
+     *
+     * @return array{status:string,remaining_attempts?:int,phone_id?:int}
+     */
+    private function verifyInternal(
+        string $challengeId,
+        int $userId,
+        string $code,
+        string $purpose,
+        ?string $phoneToRegister
+    ): array {
+        if ($userId < 1 || !in_array($purpose, self::PURPOSES, true)
+            || !preg_match('/^[0-9]{6}$/D', $code)) {
+            return ['status' => 'invalid'];
+        }
+
+        $this->db->transactionStart();
+        try {
+            $sql = 'SELECT id, user_id, phone_hash, ip_hash, purpose, code_hash, dispatch_status, attempts, max_attempts,'
                 . ' expires_at, consumed_at, locked_until FROM ' . $this->table(self::CHALLENGE_TABLE)
                 . ' WHERE id = ' . $this->db->quote($challengeId) . ' FOR UPDATE';
             $row = $this->db->setQuery($sql)->loadAssoc();
@@ -161,6 +230,11 @@ final class OtpChallengeService
                 || !hash_equals((string) $row['purpose'], $purpose)) {
                 $this->db->transactionCommit();
                 return ['status' => 'invalid'];
+            }
+
+            if (!in_array((string) $row['dispatch_status'], [HuaweiSmsResult::ACCEPTED, HuaweiSmsResult::UNKNOWN], true)) {
+                $this->db->transactionCommit();
+                return ['status' => 'dispatch_not_accepted'];
             }
 
             $now = time();
@@ -188,44 +262,94 @@ final class OtpChallengeService
                 return ['status' => 'expired'];
             }
 
-            if ($this->crypto->verifyOtp($code, $purpose, $userId, (string) $row['code_hash'])) {
+            if (!$this->crypto->verifyOtp($code, $purpose, $userId, (string) $row['code_hash'])) {
+                $attempts = (int) $row['attempts'];
+                $policy = OtpPolicy::normalizeLimits($this->limits);
+                $policy['max_attempts'] = max(1, (int) $row['max_attempts']);
+                $failure = OtpPolicy::afterFailedAttempt($attempts, $policy, $now);
+                $newLock = $failure['blocked_until'] > 0
+                    ? gmdate('Y-m-d H:i:s', $failure['blocked_until'])
+                    : null;
                 $update = 'UPDATE ' . $this->table(self::CHALLENGE_TABLE)
-                    . ' SET consumed_at = ' . $this->db->quote($nowSql)
-                    . ' WHERE id = ' . $this->db->quote($challengeId) . ' AND consumed_at IS NULL';
+                    . ' SET attempts = ' . $failure['attempts']
+                    . ', locked_until = ' . ($newLock === null ? 'NULL' : $this->db->quote($newLock))
+                    . ', consumed_at = ' . ($newLock === null ? 'consumed_at' : $this->db->quote($nowSql))
+                    . ' WHERE id = ' . $this->db->quote($challengeId);
                 $this->db->setQuery($update)->execute();
-                $this->audit('otp_verified', $userId, (string) $row['phone_hash'], (string) $row['ip_hash'], 'success', ['purpose' => $purpose], $nowSql);
+
+                if ($failure['blocked_until'] > 0) {
+                    $this->persistBlock('phone', (string) $row['phone_hash'], $failure['blocked_until'], $nowSql);
+                    $this->persistBlock('ip', (string) $row['ip_hash'], $failure['blocked_until'], $nowSql);
+                    $this->persistBlock('account', $accountHash, $failure['blocked_until'], $nowSql);
+                }
+
+                $this->audit('otp_verify_failed', $userId, (string) $row['phone_hash'], (string) $row['ip_hash'], 'failure', ['attempts' => $failure['attempts']], $nowSql);
                 $this->db->transactionCommit();
-                return ['status' => 'verified'];
+
+                return [
+                    'status' => $failure['blocked_until'] > 0 ? 'locked' : 'wrong_code',
+                    'remaining_attempts' => max(0, (int) $row['max_attempts'] - $failure['attempts']),
+                ];
             }
 
-            $attempts = (int) $row['attempts'];
-            $policy = OtpPolicy::normalizeLimits($this->limits);
-            $policy['max_attempts'] = max(1, (int) $row['max_attempts']);
-            $failure = OtpPolicy::afterFailedAttempt($attempts, $policy, $now);
-            $newLock = $failure['blocked_until'] > 0
-                ? gmdate('Y-m-d H:i:s', $failure['blocked_until'])
-                : null;
+            $phoneId = null;
+            if ($phoneToRegister !== null) {
+                $phoneHash = $this->crypto->phoneHash($phoneToRegister);
+                if (!hash_equals((string) $row['phone_hash'], $phoneHash)) {
+                    $this->db->transactionCommit();
+                    return ['status' => 'phone_mismatch'];
+                }
+
+                $phonesTable = $this->table('#__moysrv_sms_phones');
+                $countSql = 'SELECT COUNT(*) FROM ' . $phonesTable
+                    . ' WHERE user_id = ' . $userId . ' AND verified_at IS NOT NULL FOR UPDATE';
+                $phoneCount = (int) $this->db->setQuery($countSql)->loadResult();
+                if ($phoneCount >= 5) {
+                    $this->db->transactionCommit();
+                    return ['status' => 'phone_limit'];
+                }
+
+                $existingSql = 'SELECT user_id FROM ' . $phonesTable
+                    . ' WHERE phone_hash = ' . $this->db->quote($phoneHash) . ' LIMIT 1 FOR UPDATE';
+                $existingUser = $this->db->setQuery($existingSql)->loadResult();
+                if ($existingUser !== null && $existingUser !== false) {
+                    $this->db->transactionCommit();
+                    return ['status' => (int) $existingUser === $userId ? 'already_registered' : 'phone_unavailable'];
+                }
+
+                $primary = $phoneCount === 0 ? 1 : 0;
+                $insert = 'INSERT INTO ' . $phonesTable
+                    . ' (user_id, phone_ciphertext, phone_hash, is_primary, verified_at, created_at, updated_at) VALUES ('
+                    . $userId . ', '
+                    . $this->db->quote($this->crypto->encryptPhone($phoneToRegister)) . ', '
+                    . $this->db->quote($phoneHash) . ', '
+                    . $primary . ', '
+                    . $this->db->quote($nowSql) . ', '
+                    . $this->db->quote($nowSql) . ', '
+                    . $this->db->quote($nowSql) . ')';
+                $this->db->setQuery($insert)->execute();
+                $phoneId = (int) $this->db->insertid();
+            }
+
             $update = 'UPDATE ' . $this->table(self::CHALLENGE_TABLE)
-                . ' SET attempts = ' . $failure['attempts']
-                . ', locked_until = ' . ($newLock === null ? 'NULL' : $this->db->quote($newLock))
-                . ', consumed_at = ' . ($newLock === null ? 'consumed_at' : $this->db->quote($nowSql))
-                . ' WHERE id = ' . $this->db->quote($challengeId);
+                . ' SET consumed_at = ' . $this->db->quote($nowSql)
+                . ' WHERE id = ' . $this->db->quote($challengeId) . ' AND consumed_at IS NULL';
             $this->db->setQuery($update)->execute();
 
-            if ($failure['blocked_until'] > 0) {
-                $this->persistBlock('phone', (string) $row['phone_hash'], $failure['blocked_until'], $nowSql);
-                $this->persistBlock('ip', (string) $row['ip_hash'], $failure['blocked_until'], $nowSql);
-                $accountHash = hash('sha256', "moysrv-sms:account\0" . $userId);
-                $this->persistBlock('account', $accountHash, $failure['blocked_until'], $nowSql);
-            }
-
-            $this->audit('otp_verify_failed', $userId, (string) $row['phone_hash'], (string) $row['ip_hash'], 'failure', ['attempts' => $failure['attempts']], $nowSql);
+            $this->audit(
+                $phoneToRegister === null ? 'otp_verified' : 'phone_verified',
+                $userId,
+                (string) $row['phone_hash'],
+                (string) $row['ip_hash'],
+                'success',
+                ['purpose' => $purpose],
+                $nowSql
+            );
             $this->db->transactionCommit();
 
-            return [
-                'status' => $failure['blocked_until'] > 0 ? 'locked' : 'wrong_code',
-                'remaining_attempts' => max(0, (int) $row['max_attempts'] - $failure['attempts']),
-            ];
+            return $phoneId === null
+                ? ['status' => 'verified']
+                : ['status' => 'verified', 'phone_id' => $phoneId];
         } catch (Throwable $e) {
             $this->db->transactionRollback();
             throw new RuntimeException('Unable to verify OTP challenge.', 0, $e);
