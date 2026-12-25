@@ -35,7 +35,7 @@ IP addresses used for abuse-control aggregation are validated and converted to k
 
 The implemented primitive accepts exactly six decimal digits and binds the HMAC to purpose and Joomla account ID. Verification uses `hash_equals`. OTP plaintext must exist only in process memory long enough to compose the outgoing SMS; never persist it or include it in logs.
 
-The first database-backed implementation is `OtpChallengeService`. It creates account-bound `phone_verify` and `mfa` challenges, stores only the purpose/account-bound OTP HMAC, and verifies under a row lock before consuming the challenge. It uses UTC hourly/daily rate-limit buckets for phone, IP, account and global scopes; failed attempts update the challenge and persist phone/IP/account lockouts. Audit rows contain hashes and non-secret result metadata only. The service deliberately does not send SMS: transport dispatch, accepted/rejected/unknown handling, and invalidation on failed dispatch must be integrated by the Joomla user flow. Standalone SMS login is excluded until a separate phone-to-account resolution flow is designed. The upstream kwtSMS OTP service remains an audit reference and is not approved unchanged for production.
+`OtpChallengeService` creates account-bound `phone_verify` and `mfa` challenges, stores only the purpose/account-bound OTP HMAC, and verifies under a row lock before consuming the challenge. It uses UTC hourly/daily rate-limit buckets for phone, IP, account and global scopes; failed attempts update the challenge and persist phone/IP/account lockouts. `PhoneVerificationService` coordinates `OtpChallengeService` with `HuaweiSmsTransport`. A challenge starts as `pending`; ACCEPTED and UNKNOWN are recorded explicitly, while REJECTED and DISABLED consume the challenge. UNKNOWN is never retried automatically, but remains verifiable until expiry because the handset may have received the SMS. A challenge is not verifiable while dispatch remains pending or was rejected. Successful `phone_verify` checks the submitted number's keyed hash against the challenge and inserts its AES-GCM ciphertext into the phone registry in the same transaction that consumes the OTP. The first verified phone becomes primary; no more than five verified numbers are allowed per Joomla account. The component schema migration adds `dispatch_status` to existing challenge tables. Audit rows contain hashes and non-secret result metadata only. Standalone SMS login is excluded until a separate phone-to-account resolution flow is designed. The upstream kwtSMS OTP service remains an audit reference and is not approved unchanged for production.
 
 ## Huawei transport
 
@@ -51,7 +51,7 @@ No production installation until the following are complete:
 
 1. Joomla 6 component and plugin manifests, services and ACL reviewed.
 2. Phone registry enforcing a maximum of five independently verified numbers per account.
-3. Atomic OTP issue, send-result handling, verification and one-time consumption.
+3. Public Joomla phone-verification form, CSRF/ACL checks, atomic OTP issue, send-result handling, verification and one-time phone-registry insertion.
 4. Persistent rate limits and lockouts by phone, IP, account and global scope.
 5. MFA-after-password and standalone SMS login implemented as separate flows.
 6. Huawei test mode and real helper integration tests verified on a non-production environment.
