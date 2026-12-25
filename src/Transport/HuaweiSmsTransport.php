@@ -1,0 +1,171 @@
+<?php
+/**
+ * MOYSRV SMS — Huawei HiLink helper transport.
+ *
+ * Calls the pre-existing host helper with an argument vector.
+ * It never constructs a shell command and never retries.
+ *
+ * MOYSRV modifications Copyright (C) 2026 MOYSRV.
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+declare(strict_types=1);
+
+namespace MOYSRV\Sms\Transport;
+
+use InvalidArgumentException;
+use RuntimeException;
+
+final class HuaweiSmsTransport
+{
+    private string $helper;
+    private int $timeoutSeconds;
+
+    public function __construct(
+        string $helper = '/usr/local/bin/huawei-sms',
+        int $timeoutSeconds = 20
+    ) {
+        if ($timeoutSeconds < 1 || $timeoutSeconds > 120) {
+            throw new InvalidArgumentException('Timeout must be between 1 and 120 seconds.');
+        }
+
+        $this->helper = $helper;
+        $this->timeoutSeconds = $timeoutSeconds;
+    }
+
+    /**
+     * Normalize a phone number to E.164 digits, without the leading plus.
+     * This deliberately supports only the configured default country code.
+     */
+    public static function normalizePhone(string $phone, string $defaultCountryCode = '7'): string
+    {
+        $digits = preg_replace('/\D+/', '', trim($phone));
+        if (!is_string($digits) || $digits === '') {
+            throw new InvalidArgumentException('Phone number is empty.');
+        }
+
+        $country = preg_replace('/\D+/', '', $defaultCountryCode);
+        if (!is_string($country) || $country === '' || strlen($country) > 3) {
+            throw new InvalidArgumentException('Default country code is invalid.');
+        }
+
+        if (str_starts_with($digits, '00')) {
+            $digits = substr($digits, 2);
+        } elseif (strlen($digits) === 10 && $country === '7') {
+            $digits = '7' . $digits;
+        } elseif (strlen($digits) === 11 && $country === '7' && $digits[0] === '8') {
+            $digits = '7' . substr($digits, 1);
+        }
+
+        if (!preg_match('/^[1-9][0-9]{7,14}$/', $digits)) {
+            throw new InvalidArgumentException('Phone number is not a valid E.164 number.');
+        }
+
+        return $digits;
+    }
+
+    public function send(string $phone, string $message, bool $enabled = true, bool $testMode = false): HuaweiSmsResult
+    {
+        if (!$enabled) {
+            return new HuaweiSmsResult(HuaweiSmsResult::DISABLED, 'SMS gateway is disabled.');
+        }
+
+        $number = self::normalizePhone($phone);
+        $cleanMessage = trim(str_replace(["\0", "\r"], '', $message));
+        if ($cleanMessage === '') {
+            throw new InvalidArgumentException('SMS message is empty.');
+        }
+        if (strlen($cleanMessage) > 4000) {
+            throw new InvalidArgumentException('SMS message is too long.');
+        }
+
+        if ($testMode) {
+            return new HuaweiSmsResult(
+                HuaweiSmsResult::ACCEPTED,
+                'TEST MODE: message validated but not sent.'
+            );
+        }
+
+        if (!is_file($this->helper) || !is_executable($this->helper)) {
+            return new HuaweiSmsResult(HuaweiSmsResult::REJECTED, 'Huawei SMS helper is missing or not executable.');
+        }
+
+        $descriptors = [
+            0 => ['pipe', 'r'],
+            1 => ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ];
+
+        // Array command: arguments are passed directly; no shell interpolation.
+        $process = @proc_open([$this->helper, '+' . $number, $cleanMessage], $descriptors, $pipes);
+        if (!is_resource($process)) {
+            return new HuaweiSmsResult(HuaweiSmsResult::REJECTED, 'Unable to start Huawei SMS helper.');
+        }
+
+        fclose($pipes[0]);
+        stream_set_blocking($pipes[1], false);
+        stream_set_blocking($pipes[2], false);
+
+        $stdout = '';
+        $stderr = '';
+        $deadline = microtime(true) + $this->timeoutSeconds;
+        $timedOut = false;
+
+        try {
+            while (true) {
+                $status = proc_get_status($process);
+                $stdout .= (string) stream_get_contents($pipes[1]);
+                $stderr .= (string) stream_get_contents($pipes[2]);
+
+                if (!$status['running']) {
+                    break;
+                }
+                if (microtime(true) >= $deadline) {
+                    $timedOut = true;
+                    proc_terminate($process);
+                    usleep(100000);
+                    $status = proc_get_status($process);
+                    if ($status['running']) {
+                        proc_terminate($process, 9);
+                    }
+                    break;
+                }
+                usleep(50000);
+            }
+
+            $stdout .= (string) stream_get_contents($pipes[1]);
+            $stderr .= (string) stream_get_contents($pipes[2]);
+        } finally {
+            fclose($pipes[1]);
+            fclose($pipes[2]);
+        }
+
+        $closeCode = proc_close($process);
+        if ($timedOut) {
+            return new HuaweiSmsResult(
+                HuaweiSmsResult::UNKNOWN,
+                'Helper timed out; delivery outcome is unknown. Do not retry automatically.'
+            );
+        }
+
+        if ($closeCode === 0) {
+            return new HuaweiSmsResult(
+                HuaweiSmsResult::ACCEPTED,
+                'Huawei helper accepted the request; handset delivery is not confirmed.',
+                0
+            );
+        }
+
+        if ($closeCode < 0) {
+            return new HuaweiSmsResult(
+                HuaweiSmsResult::UNKNOWN,
+                'Helper ended without a reliable exit status. Do not retry automatically.'
+            );
+        }
+
+        return new HuaweiSmsResult(
+            HuaweiSmsResult::REJECTED,
+            'Huawei helper rejected the request (exit ' . $closeCode . ').',
+            $closeCode
+        );
+    }
+}
