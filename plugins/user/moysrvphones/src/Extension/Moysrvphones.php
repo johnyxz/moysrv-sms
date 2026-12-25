@@ -1,0 +1,194 @@
+<?php
+/**
+ * Adds verified phone management to the standard Joomla user profile form.
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+declare(strict_types=1);
+
+namespace MOYSRV\Plugin\User\Moysrvphones\Extension;
+
+\defined('_JEXEC') or die;
+
+use Joomla\CMS\Factory;
+use Joomla\CMS\Form\Form;
+use Joomla\CMS\Plugin\CMSPlugin;
+use Joomla\Event\DispatcherInterface;
+use Joomla\Event\SubscriberInterface;
+use MOYSRV\Sms\Security\PhoneCrypto;
+use MOYSRV\Sms\Security\PhoneVerificationService;
+use Joomla\Database\DatabaseInterface;
+use Throwable;
+
+final class Moysrvphones extends CMSPlugin implements SubscriberInterface
+{
+    private const SESSION_CHALLENGE = 'plg_user_moysrvphones.challenge_id';
+    private const SESSION_PHONE = 'plg_user_moysrvphones.challenge_phone';
+    private const SESSION_USER = 'plg_user_moysrvphones.challenge_user';
+
+    public static function getSubscribedEvents(): array
+    {
+        return [
+            'onContentPrepareForm' => 'onContentPrepareForm',
+            'onUserAfterSave' => 'onUserAfterSave',
+        ];
+    }
+
+    public function __construct(DispatcherInterface $dispatcher, array $config)
+    {
+        parent::__construct($dispatcher, $config);
+
+        // These classes are supplied by the MOYSRV SMS component.
+        $base = JPATH_ADMINISTRATOR . '/components/com_moysrv_sms/src';
+        foreach ([
+            '/Security/PhoneCrypto.php',
+            '/Security/PhoneCryptoFactory.php',
+            '/Security/OtpPolicy.php',
+            '/Security/OtpChallengeService.php',
+            '/Security/PhoneVerificationService.php',
+            '/Transport/HuaweiSmsResult.php',
+            '/Transport/HuaweiSmsTransport.php',
+        ] as $file) {
+            require_once $base . $file;
+        }
+    }
+
+    public function onContentPrepareForm($event): void
+    {
+        $form = $event->getForm();
+        if (!$form instanceof Form || $form->getName() !== 'com_users.profile') {
+            return;
+        }
+
+        // Do not expose the registry in registration or administrator user forms.
+        $identity = Factory::getApplication()->getIdentity();
+        if ($identity->guest) {
+            return;
+        }
+
+        Form::addFieldPath(__DIR__ . '/../Field');
+        $xml = '<form><fields name="moysrv_sms"><fieldset name="moysrv_sms"'
+            . ' label="Подтверждённые номера MOYSRV">'
+            . '<field name="phone_manager" type="moysrvphones"'
+            . ' label="Управление подтверждёнными номерами" /></fieldset></fields></form>';
+        $form->load($xml);
+    }
+
+    public function onUserAfterSave($event): void
+    {
+        $user = $event->getUser();
+        $isNew = $event->getIsNew();
+        $success = $event->getSavingResult();
+
+        if (!$success || $isNew || !is_object($user) || (int) ($user->id ?? 0) < 1) {
+            return;
+        }
+
+        $app = Factory::getApplication();
+        $identity = $app->getIdentity();
+        $userId = (int) $user->id;
+
+        // Only the signed-in user may manage their own verified numbers.
+        if ($identity->guest || (int) $identity->id !== $userId) {
+            return;
+        }
+
+        $jform = $app->input->post->get('jform', [], 'array');
+        $payload = is_array($jform['moysrv_sms'] ?? null) ? $jform['moysrv_sms'] : [];
+        $action = (string) ($payload['action'] ?? '');
+        if (!in_array($action, ['request', 'confirm'], true)) {
+            return;
+        }
+
+        try {
+            $session = $app->getSession();
+            $service = Factory::getContainer()->get(PhoneVerificationService::class);
+
+            if ($action === 'request') {
+                $phone = trim((string) ($payload['phone'] ?? ''));
+                if ($phone === '' || strlen($phone) > 40) {
+                    $app->enqueueMessage('Укажите корректный номер телефона.', 'warning');
+                    return;
+                }
+
+                $session->set(self::SESSION_CHALLENGE, '');
+                $session->set(self::SESSION_PHONE, '');
+                $session->set(self::SESSION_USER, 0);
+
+                $result = $service->request(
+                    $userId,
+                    $phone,
+                    (string) $app->input->server->getString('REMOTE_ADDR', '')
+                );
+                $status = (string) ($result['status'] ?? 'error');
+
+                if (in_array($status, ['accepted', 'unknown'], true) && !empty($result['challenge_id'])) {
+                    $session->set(self::SESSION_CHALLENGE, (string) $result['challenge_id']);
+                    $session->set(self::SESSION_PHONE, $phone);
+                    $session->set(self::SESSION_USER, $userId);
+                    $app->enqueueMessage(
+                        $status === 'accepted'
+                            ? 'Запрос принят модемом. Введите код из SMS в этом же разделе профиля.'
+                            : 'Результат отправки неизвестен. Если SMS пришло, введите код; повторной отправки автоматически не будет.',
+                        $status === 'accepted' ? 'message' : 'warning'
+                    );
+                } else {
+                    $app->enqueueMessage(self::requestMessage($status), 'warning');
+                }
+
+                return;
+            }
+
+            $challengeId = (string) $session->get(self::SESSION_CHALLENGE, '');
+            $challengeUser = (int) $session->get(self::SESSION_USER, 0);
+            $postedChallenge = (string) ($payload['challenge_id'] ?? '');
+            $phone = (string) $session->get(self::SESSION_PHONE, '');
+            $code = trim((string) ($payload['code'] ?? ''));
+
+            if ($challengeId === '' || $challengeUser !== $userId
+                || !hash_equals($challengeId, $postedChallenge)) {
+                $app->enqueueMessage('Запрос подтверждения не найден. Начните добавление номера заново.', 'warning');
+                return;
+            }
+
+            $result = $service->confirm($userId, $challengeId, $phone, $code);
+            $status = (string) ($result['status'] ?? 'error');
+
+            if ($status === 'verified') {
+                $session->set(self::SESSION_CHALLENGE, '');
+                $session->set(self::SESSION_PHONE, '');
+                $session->set(self::SESSION_USER, 0);
+                $app->enqueueMessage('Номер подтверждён и добавлен в защищённый реестр.', 'message');
+            } else {
+                $app->enqueueMessage(self::confirmMessage($status, $result), 'warning');
+            }
+        } catch (Throwable $e) {
+            $app->enqueueMessage('Не удалось выполнить операцию с телефоном. Проверьте журнал Joomla и состояние MOYSRV SMS.', 'error');
+        }
+    }
+
+    private static function requestMessage(string $status): string
+    {
+        return match ($status) {
+            'denied' => 'Запрос отклонён ограничениями защиты от злоупотреблений. Попробуйте позже.',
+            'rejected' => 'Модем отклонил отправку SMS.',
+            'disabled' => 'Отправка SMS отключена в настройках транспорта.',
+            default => 'Не удалось создать запрос подтверждения.',
+        };
+    }
+
+    private static function confirmMessage(string $status, array $result): string
+    {
+        return match ($status) {
+            'wrong_code' => 'Код не подошёл. Осталось попыток: ' . (int) ($result['remaining_attempts'] ?? 0) . '.',
+            'locked' => 'Проверка временно заблокирована защитой от подбора.',
+            'expired' => 'Срок действия кода истёк. Запросите новый код.',
+            'phone_limit' => 'Достигнут лимит в пять подтверждённых номеров.',
+            'already_registered' => 'Этот номер уже добавлен в ваш аккаунт.',
+            'phone_unavailable' => 'Этот номер уже связан с другим аккаунтом.',
+            'phone_mismatch' => 'Номер не совпадает с номером, для которого был выдан код.',
+            'dispatch_not_accepted' => 'Статус отправки не позволяет подтвердить этот код.',
+            'consumed' => 'Этот код уже использован.',
+            default => 'Не удалось подтвердить номер. Запросите новый код.',
+        };
+    }
+}
