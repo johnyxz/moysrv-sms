@@ -5,7 +5,7 @@
   <author>MOYSRV</author>
   <creationDate>2026-12</creationDate>
   <license>GPL-2.0-or-later</license>
-  <version>0.1.1</version>
+  <version>0.2.0</version>
   <description>MOYSRV SMS integration for Joomla and Huawei HiLink.</description>
   <namespace path="src">MOYSRV\Sms</namespace>
   <scriptfile>script.php</scriptfile>
@@ -20,10 +20,12 @@
     </sql>
   </uninstall>
   <administration>
+    <menu link="option=com_moysrv_sms&amp;view=dashboard">MOYSRV SMS</menu>
     <files folder=".">
       <folder>services</folder>
       <folder>src</folder>
       <folder>sql</folder>
+      <folder>tmpl</folder>
     </files>
   </administration>
 </extension>
