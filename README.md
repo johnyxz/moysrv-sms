@@ -1,6 +1,6 @@
 # MOYSRV SMS
 
-**Status: WIP — active development. Version 0.2.0 adds a read-only Joomla administrator diagnostics dashboard; authentication and SMS workflows are not yet integrated.**
+**Status: WIP — active development. Version 0.2.0 adds a Joomla administrator dashboard with environment/Huawei-helper diagnostics and a read-only decrypted phone registry; SMS sending and login integration are not enabled.**
 
 Open-source Joomla SMS integration using a locally controlled Huawei HiLink modem instead of a commercial SMS gateway API.
 
@@ -12,7 +12,7 @@ This project is being developed for MOYSRV and other Joomla administrators with 
 - Initial MySQL schema for verified phone registry, OTP challenges, persistent rate limits, audit events and the component-owned SMS crypto secret.
 - Joomla database-backed `PhoneCryptoFactory`: initializes one 32-byte master secret during component installation and never overwrites an existing key.
 - Joomla component manifest, installer lifecycle and DI service provider for `PhoneCrypto`.
-- Read-only administrator dashboard for PHP/OpenSSL/proc_open, Huawei helper presence/permissions, SMS database tables and crypto-key metadata. It never displays the secret or sends a test SMS.
+- Administrator dashboard for PHP/OpenSSL/proc_open, Huawei helper presence/permissions, SMS database tables, crypto-key metadata and a read-only phone registry. It never displays the secret or sends a test SMS.
 - Architecture, database, security and implementation roadmap documentation.
 - PHP syntax/test workflow for GitHub Actions.
 
