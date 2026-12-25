@@ -4,10 +4,10 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
-\defined('_JEXEC') or die;
+\\defined('_JEXEC') or die;
 
 // Joomla's component PSR-4 map covers the Administrator namespace only.
-// These shared domain classes use the root MOYSRV\Sms namespace, so load
+// These shared domain classes use the root MOYSRV\\Sms namespace, so load
 // them explicitly from the installed component directory.
 $sharedSource = dirname(__DIR__) . '/src';
 foreach ([
@@ -23,26 +23,26 @@ foreach ([
     require_once $sharedSource . $sharedFile;
 }
 
-use Joomla\CMS\Dispatcher\ComponentDispatcherFactoryInterface;
-use Joomla\CMS\Extension\ComponentInterface;
-use Joomla\CMS\Extension\MVCComponent;
-use Joomla\CMS\Extension\Service\Provider\ComponentDispatcherFactory as ComponentDispatcherFactoryProvider;
-use Joomla\CMS\Extension\Service\Provider\MVCFactory as MVCFactoryProvider;
-use Joomla\CMS\MVC\Factory\MVCFactoryInterface;
-use Joomla\Database\DatabaseInterface;
-use Joomla\DI\Container;
-use Joomla\DI\ServiceProviderInterface;
-use MOYSRV\Sms\Security\PhoneCrypto;
-use MOYSRV\Sms\Security\PhoneCryptoFactory;
-use MOYSRV\Sms\Security\PhoneRegistryService;
-use MOYSRV\Sms\Security\OtpChallengeService;
-use MOYSRV\Sms\Security\PhoneVerificationService;
-use MOYSRV\Sms\Transport\HuaweiSmsTransport;
+use Joomla\\CMS\\Dispatcher\\ComponentDispatcherFactoryInterface;
+use Joomla\\CMS\\Extension\\ComponentInterface;
+use Joomla\\CMS\\Extension\\MVCComponent;
+use Joomla\\CMS\\Extension\\Service\\Provider\\ComponentDispatcherFactory as ComponentDispatcherFactoryProvider;
+use Joomla\\CMS\\Extension\\Service\\Provider\\MVCFactory as MVCFactoryProvider;
+use Joomla\\CMS\\MVC\\Factory\\MVCFactoryInterface;
+use Joomla\\Database\\DatabaseInterface;
+use Joomla\\DI\\Container;
+use Joomla\\DI\\ServiceProviderInterface;
+use MOYSRV\\Sms\\Security\\PhoneCrypto;
+use MOYSRV\\Sms\\Security\\PhoneCryptoFactory;
+use MOYSRV\\Sms\\Security\\PhoneRegistryService;
+use MOYSRV\\Sms\\Security\\OtpChallengeService;
+use MOYSRV\\Sms\\Security\\PhoneVerificationService;
+use MOYSRV\\Sms\\Transport\\HuaweiSmsTransport;
 
 return new class () implements ServiceProviderInterface {
     public function register(Container $container): void
     {
-        $componentNamespace = '\\MOYSRV\\Sms';
+        $componentNamespace = '\\\\MOYSRV\\\\Sms';
 
         $container->registerServiceProvider(new MVCFactoryProvider($componentNamespace));
         $container->registerServiceProvider(new ComponentDispatcherFactoryProvider($componentNamespace));
@@ -69,7 +69,9 @@ return new class () implements ServiceProviderInterface {
 
         $container->set(
             HuaweiSmsTransport::class,
-            static fn (): HuaweiSmsTransport => new HuaweiSmsTransport()
+            static fn (): HuaweiSmsTransport => new HuaweiSmsTransport(
+                lockFile: JPATH_CACHE . '/moysrv-sms-huawei.lock'
+            )
         );
 
         $container->set(
