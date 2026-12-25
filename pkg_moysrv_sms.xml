@@ -2,10 +2,10 @@
 <extension type="package" method="upgrade">
   <name>pkg_moysrv_sms</name>
   <packagename>moysrv_sms</packagename>
-  <version>0.5.2</version>
+  <version>0.5.3</version>
   <description>MOYSRV SMS component and Joomla user-profile phone verification plugin.</description>
   <files folder="packages">
     <file type="component" id="com_moysrv_sms" version="0.5.0">com_moysrv_sms.zip</file>
-    <file type="plugin" id="moysrvphones" group="user" version="1.0.2">plg_user_moysrvphones.zip</file>
+    <file type="plugin" id="moysrvphones" group="user" version="1.0.3">plg_user_moysrvphones.zip</file>
   </files>
 </extension>
