@@ -28,7 +28,7 @@ final class HtmlView extends BaseHtmlView
         $this->report = (new Diagnostics($db))->getReport();
         try {
             $this->phones = (new PhoneRegistry($db, $container->get(PhoneCrypto::class)))->listRecent();
-        } catch (\\Throwable $e) {
+        } catch (\Throwable $e) {
             $this->phones = ['rows' => [], 'error' => 'Не удалось загрузить криптографический ключ для расшифровки телефонов. Проверьте состояние секрета и резервную копию.'];
         }
 
