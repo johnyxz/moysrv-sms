@@ -2,9 +2,9 @@
 /**
  * MOYSRV SMS — authenticated phone-data encryption and blind indexes.
  *
- * The Joomla configuration secret is key material only; purpose-specific keys
- * are derived with HKDF so encryption and lookup hashes are cryptographically
- * separated. No secret is stored in this repository or database.
+ * The master secret is supplied by PhoneCryptoFactory from the Joomla
+ * component-owned singleton table; purpose-specific keys are derived with
+ * HKDF so encryption and lookup hashes remain cryptographically separated.
  *
  * MOYSRV modifications Copyright (C) 2026 MOYSRV.
  * SPDX-License-Identifier: GPL-2.0-or-later
