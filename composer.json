@@ -1,0 +1,17 @@
+{
+  "name": "moysrv/moysrv-sms",
+  "description": "Joomla SMS integration for Huawei HiLink",
+  "type": "joomla-extension",
+  "license": "GPL-2.0-or-later",
+  "require": {
+    "php": ">=8.1"
+  },
+  "autoload": {
+    "psr-4": {
+      "MOYSRV\\Sms\\": "src/"
+    }
+  },
+  "scripts": {
+    "test": "php tests/run.php"
+  }
+}
