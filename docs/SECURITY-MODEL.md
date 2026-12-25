@@ -9,7 +9,13 @@ This document describes the MOYSRV security primitives currently implemented in 
 - `moysrv-sms/phone-encryption/v1` for authenticated encryption;
 - `moysrv-sms/phone-lookup/v1` for blind indexes and OTP hashes.
 
-The master secret and derived keys must never be committed, logged, or stored in extension tables.
+The master secret and derived keys must never be committed or logged. The master secret is intentionally stored in the component's own database table so installation, backup and restoration do not depend on a forgotten manual server file. A database dump containing this table and the encrypted phone records also contains the key; this design prioritizes recoverability and operational simplicity over protection against full-database disclosure.
+
+## Persistent secret and recovery
+
+The component owns one singleton row in \`#__moysrv_sms_crypto\` (ID 1). Its \`secret_hex\` value is generated with \`random_bytes(32)\` on first use and inserted with \`INSERT IGNORE\`, so concurrent first requests cannot replace the winning key. Updates never regenerate or overwrite an existing row. \`format_version\` currently must be \`1\`; unknown versions, malformed values and missing/unreadable tables fail closed. Do not delete this row while encrypted phone data exists. Include this table in every Joomla database backup and restore it together with the phone registry. If the database is restored without this row, existing ciphertext and keyed indexes cannot be recovered; do not generate a replacement key and pretend the old data is usable.
+
+The SQL schema is in \`sql/install.mysql.utf8.sql\`. The current repository is still a development library and does not yet contain a Joomla extension manifest/installer hook; the factory lazily initializes the row when first invoked after the schema has been applied.
 
 ## Phone storage
 
