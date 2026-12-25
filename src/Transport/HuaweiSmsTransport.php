@@ -166,6 +166,7 @@ final class HuaweiSmsTransport
             'stdout_bytes' => strlen($stdout),
             'stderr_bytes' => strlen($stderr),
             'stdout_has_huawei_ok' => str_contains($stdout, '<response>OK</response>'),
+            'stdout_has_helper_acceptance' => str_contains($stdout, 'Huawei принял SMS'),
         ];
 
         if ($timedOut) {
