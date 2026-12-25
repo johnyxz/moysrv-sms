@@ -6,9 +6,9 @@
  */
 declare(strict_types=1);
 
-namespace MOYSRV\\Sms\\Administrator\\Service;
+namespace MOYSRV\Sms\Administrator\Service;
 
-use Joomla\\Database\\DatabaseInterface;
+use Joomla\Database\DatabaseInterface;
 use Throwable;
 
 final class Diagnostics
