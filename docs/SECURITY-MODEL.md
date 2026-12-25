@@ -4,7 +4,7 @@ This document describes the MOYSRV security primitives currently implemented in 
 
 ## Key derivation
 
-`PhoneCryptoFactory` loads a single 32-byte SMS master secret from `#__moysrv_sms_crypto`. The row is created on first use if absent. The secret is stored as 64 lowercase hexadecimal characters and decoded to 32 raw bytes before constructing `PhoneCrypto`. The factory refuses malformed or unsupported records and never silently replaces them. `PhoneCrypto` derives independent 32-byte keys using HKDF-SHA-256:
+`PhoneCryptoFactory` loads a single 32-byte SMS master secret from `#__moysrv_sms_crypto`. The row is created by the Joomla installer after the SQL schema is applied. The secret is stored as 64 lowercase hexadecimal characters and decoded to 32 raw bytes before constructing `PhoneCrypto`. The factory refuses malformed or unsupported records and never silently replaces them. `PhoneCrypto` derives independent 32-byte keys using HKDF-SHA-256:
 
 - `moysrv-sms/phone-encryption/v1` for authenticated encryption;
 - `moysrv-sms/phone-lookup/v1` for blind indexes and OTP hashes.
