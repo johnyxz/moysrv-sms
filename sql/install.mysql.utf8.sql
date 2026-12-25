@@ -64,8 +64,8 @@ CREATE TABLE IF NOT EXISTS `#__moysrv_sms_audit` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Persistent component-owned SMS master secret.
--- The application creates the singleton row on first use; SQL never generates
--- or replaces key material. Joomla replaces #__ with the configured DB prefix.
+-- The Joomla installer creates the singleton row after this schema is applied;
+-- SQL never generates or replaces key material. Joomla replaces #__ with the configured DB prefix.
 CREATE TABLE IF NOT EXISTS `#__moysrv_sms_crypto` (
   `id` TINYINT UNSIGNED NOT NULL,
   `secret_hex` CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
