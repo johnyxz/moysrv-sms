@@ -1,14 +1,14 @@
 <?php
-namespace MOYSRV\\Sms\\Administrator\\View\\Dashboard;
+namespace MOYSRV\Sms\Administrator\View\Dashboard;
 
-\\defined('_JEXEC') or die;
+\defined('_JEXEC') or die;
 
-use Joomla\\CMS\\Factory;
-use Joomla\\CMS\\MVC\\View\\HtmlView as BaseHtmlView;
-use Joomla\\Database\\DatabaseInterface;
-use MOYSRV\\Sms\\Administrator\\Service\\Diagnostics;
-use MOYSRV\\Sms\\Administrator\\Service\\PhoneRegistry;
-use MOYSRV\\Sms\\Security\\PhoneCrypto;
+use Joomla\CMS\Factory;
+use Joomla\CMS\MVC\View\HtmlView as BaseHtmlView;
+use Joomla\Database\DatabaseInterface;
+use MOYSRV\Sms\Administrator\Service\Diagnostics;
+use MOYSRV\Sms\Administrator\Service\PhoneRegistry;
+use MOYSRV\Sms\Security\PhoneCrypto;
 use RuntimeException;
 
 final class HtmlView extends BaseHtmlView
@@ -28,7 +28,7 @@ final class HtmlView extends BaseHtmlView
         $this->report = (new Diagnostics($db))->getReport();
         try {
             $this->phones = (new PhoneRegistry($db, $container->get(PhoneCrypto::class)))->listRecent();
-        } catch (\\Throwable $e) {
+        } catch (\Throwable $e) {
             $this->phones = [
                 'rows' => [],
                 'error' => 'Ошибка инициализации PhoneCrypto: ' . $e::class . ': ' . $e->getMessage(),
