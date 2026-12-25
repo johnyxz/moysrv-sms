@@ -13,7 +13,7 @@ This project is being developed for MOYSRV and other Joomla administrators with 
 - Joomla component manifest, installer lifecycle and DI service provider for `PhoneCrypto`.\n- Architecture, database, security and implementation roadmap documentation.
 - PHP syntax/test workflow for GitHub Actions.
 
-This is a development repository. It does not yet include a complete Joomla package manifest, administrator component, login integration or a production-ready MFA plugin. Do not install it on a production site.
+This is still a development repository: the Joomla manifest and crypto installer/DI wiring are now present, but the administrator interface, login integration, full package assembly and production-ready MFA plugin are not complete. Do not install it on a production site.
 
 ## Core goals
 
