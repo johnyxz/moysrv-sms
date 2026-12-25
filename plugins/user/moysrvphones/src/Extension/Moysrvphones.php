@@ -15,6 +15,7 @@ use Joomla\CMS\Plugin\CMSPlugin;
 use Joomla\Event\DispatcherInterface;
 use Joomla\Event\SubscriberInterface;
 use MOYSRV\Sms\Security\PhoneCryptoFactory;
+use MOYSRV\Sms\Security\PhoneRegistryService;
 use MOYSRV\Sms\Security\OtpChallengeService;
 use MOYSRV\Sms\Security\PhoneVerificationService;
 use MOYSRV\Sms\Transport\HuaweiSmsTransport;
@@ -44,6 +45,7 @@ final class Moysrvphones extends CMSPlugin implements SubscriberInterface
         foreach ([
             '/Security/PhoneCrypto.php',
             '/Security/PhoneCryptoFactory.php',
+            '/Security/PhoneRegistryService.php',
             '/Security/OtpPolicy.php',
             '/Security/OtpChallengeService.php',
             '/Security/PhoneVerificationService.php',
@@ -104,6 +106,36 @@ final class Moysrvphones extends CMSPlugin implements SubscriberInterface
         $jform = $app->input->post->get('jform', [], 'array');
         $payload = is_array($jform['moysrv_sms'] ?? null) ? $jform['moysrv_sms'] : [];
         $action = (string) ($payload['action'] ?? '');
+        $primaryId = (int) ($payload['primary_id'] ?? 0);
+        $removeId = (int) ($payload['remove_id'] ?? 0);
+        if ($primaryId > 0 || $removeId > 0) {
+            try {
+                $registry = $this->phoneRegistryService();
+                if ($primaryId > 0) {
+                    $result = $registry->setPrimary($userId, $primaryId);
+                    $app->enqueueMessage(
+                        ($result['status'] ?? '') === 'updated' ? 'Основной номер изменён.' : 'Не удалось изменить основной номер.',
+                        ($result['status'] ?? '') === 'updated' ? 'message' : 'warning'
+                    );
+                } else {
+                    $result = $registry->remove($userId, $removeId);
+                    $status = (string) ($result['status'] ?? 'error');
+                    $app->enqueueMessage(
+                        match ($status) {
+                            'removed' => 'Номер удалён из реестра.',
+                            'last_phone' => 'Нельзя удалить последний подтверждённый номер. Сначала подтвердите другой номер.',
+                            'not_found' => 'Номер не найден в вашем реестре.',
+                            default => 'Не удалось удалить номер.',
+                        },
+                        $status === 'removed' ? 'message' : 'warning'
+                    );
+                }
+            } catch (Throwable $e) {
+                $app->enqueueMessage('Не удалось изменить реестр телефонов. Проверьте журнал Joomla.', 'error');
+            }
+            return;
+        }
+
         if (!in_array($action, ['request', 'confirm'], true)) {
             return;
         }
@@ -173,6 +205,11 @@ final class Moysrvphones extends CMSPlugin implements SubscriberInterface
         } catch (Throwable $e) {
             $app->enqueueMessage('Не удалось выполнить операцию с телефоном. Проверьте журнал Joomla и состояние MOYSRV SMS.', 'error');
         }
+    }
+
+    private function phoneRegistryService(): PhoneRegistryService
+    {
+        return new PhoneRegistryService(Factory::getContainer()->get(DatabaseInterface::class));
     }
 
     private function phoneVerificationService(): PhoneVerificationService
