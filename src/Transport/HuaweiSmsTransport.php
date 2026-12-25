@@ -17,8 +17,6 @@ use Joomla\CMS\Log\Log;
 
 final class HuaweiSmsTransport
 {
-    private static bool $loggerConfigured = false;
-
     private string $helper;
     private int $timeoutSeconds;
     private string $defaultCountryCode;
@@ -215,15 +213,6 @@ final class HuaweiSmsTransport
         }
 
         try {
-            if (!self::$loggerConfigured) {
-                Log::addLogger(
-                    ['text_file' => 'moysrv_sms.php'],
-                    Log::ALL,
-                    ['com_moysrv_sms']
-                );
-                self::$loggerConfigured = true;
-            }
-
             $safe = ['event' => $event] + $context;
             Log::add(
                 'SMS transport: ' . json_encode($safe, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
