@@ -5,23 +5,24 @@
  */
 declare(strict_types=1);
 
-namespace MOYSRV\Plugin\User\Moysrvphones\Extension;
+namespace MOYSRV\\Plugin\\User\\Moysrvphones\\Extension;
 
-\defined('_JEXEC') or die;
+\\defined('_JEXEC') or die;
 
-use Joomla\CMS\Factory;
-use Joomla\CMS\Form\FormHelper;
-use Joomla\CMS\Plugin\CMSPlugin;
-use Joomla\CMS\Event\Model\PrepareFormEvent;
-use Joomla\Event\DispatcherInterface;
-use Joomla\Event\Priority;
-use Joomla\Event\SubscriberInterface;
-use MOYSRV\Sms\Security\PhoneCryptoFactory;
-use MOYSRV\Sms\Security\PhoneRegistryService;
-use MOYSRV\Sms\Security\OtpChallengeService;
-use MOYSRV\Sms\Security\PhoneVerificationService;
-use MOYSRV\Sms\Transport\HuaweiSmsTransport;
-use Joomla\Database\DatabaseInterface;
+use Joomla\\CMS\\Factory;
+use Joomla\\CMS\\Form\\FormHelper;
+use Joomla\\CMS\\Plugin\\CMSPlugin;
+use Joomla\\CMS\\Event\\Model\\PrepareFormEvent;
+use Joomla\\CMS\\Session\\Session;
+use Joomla\\Event\\DispatcherInterface;
+use Joomla\\Event\\Priority;
+use Joomla\\Event\\SubscriberInterface;
+use MOYSRV\\Sms\\Security\\PhoneCryptoFactory;
+use MOYSRV\\Sms\\Security\\PhoneRegistryService;
+use MOYSRV\\Sms\\Security\\OtpChallengeService;
+use MOYSRV\\Sms\\Security\\PhoneVerificationService;
+use MOYSRV\\Sms\\Transport\\HuaweiSmsTransport;
+use Joomla\\Database\\DatabaseInterface;
 use Throwable;
 
 final class Moysrvphones extends CMSPlugin implements SubscriberInterface
@@ -35,6 +36,7 @@ final class Moysrvphones extends CMSPlugin implements SubscriberInterface
         return [
             'onContentPrepareForm' => ['onContentPrepareForm', Priority::MIN],
             'onUserAfterSave' => 'onUserAfterSave',
+            'onAjaxMoysrvphones' => 'onAjaxMoysrvphones',
         ];
     }
 
@@ -83,8 +85,7 @@ final class Moysrvphones extends CMSPlugin implements SubscriberInterface
             return;
         }
 
-        // The existing Joomla custom user field `phone` is legacy profile data, not a verified number.
-        // Hide it in profile editing without deleting its stored value; verified numbers live only in MOYSRV registry.
+        // The legacy Joomla custom user field is not a verified number.
         if ($form->getField('phone', 'com_fields')) {
             $form->setFieldAttribute('phone', 'type', 'hidden', 'com_fields');
             $form->setFieldAttribute('phone', 'required', 'false', 'com_fields');
@@ -96,6 +97,74 @@ final class Moysrvphones extends CMSPlugin implements SubscriberInterface
             . '<field name="phone_manager" type="moysrvphones"'
             . ' label="Управление подтверждёнными номерами" /></fieldset></fields></form>';
         $form->load($xml);
+    }
+
+    /**
+     * com_ajax endpoint. The account ID is always taken from the authenticated
+     * Joomla identity; a caller cannot request an SMS for another account.
+     *
+     * @return array<string,mixed>
+     */
+    public function onAjaxMoysrvphones(): array
+    {
+        $app = Factory::getApplication();
+        $identity = $app->getIdentity();
+
+        if (strtoupper((string) $app->input->getMethod()) !== 'POST') {
+            return ['status' => 'error', 'message' => 'Разрешён только POST-запрос.'];
+        }
+
+        if ($identity->guest) {
+            return ['status' => 'unauthorized', 'message' => 'Войдите в аккаунт заново.'];
+        }
+
+        if (!Session::checkToken('post')) {
+            return ['status' => 'csrf', 'message' => 'Сессия формы устарела. Обновите страницу профиля.'];
+        }
+
+        $phone = trim((string) $app->input->post->getString('phone', ''));
+        if ($phone === '' || strlen($phone) > 40) {
+            return ['status' => 'invalid', 'message' => 'Укажите корректный номер телефона.'];
+        }
+
+        try {
+            $userId = (int) $identity->id;
+            $session = $app->getSession();
+            $session->set(self::SESSION_CHALLENGE, '');
+            $session->set(self::SESSION_PHONE, '');
+            $session->set(self::SESSION_USER, 0);
+
+            $result = $this->phoneVerificationService()->request(
+                $userId,
+                $phone,
+                (string) $app->input->server->getString('REMOTE_ADDR', '')
+            );
+            $status = (string) ($result['status'] ?? 'error');
+
+            if (in_array($status, ['accepted', 'unknown'], true) && !empty($result['challenge_id'])) {
+                $session->set(self::SESSION_CHALLENGE, (string) $result['challenge_id']);
+                $session->set(self::SESSION_PHONE, $phone);
+                $session->set(self::SESSION_USER, $userId);
+
+                return [
+                    'status' => $status,
+                    'challenge_id' => (string) $result['challenge_id'],
+                    'message' => $status === 'accepted'
+                        ? 'Запрос принят модемом. Доставка SMS на телефон ещё не подтверждена.'
+                        : 'Результат отправки неизвестен. Если SMS пришло, введите код. Не запрашивайте повторную отправку.',
+                ];
+            }
+
+            return [
+                'status' => $status,
+                'message' => self::requestMessage($status),
+            ];
+        } catch (Throwable $e) {
+            return [
+                'status' => 'error',
+                'message' => 'Не удалось выполнить запрос SMS. Проверьте состояние MOYSRV SMS.',
+            ];
+        }
     }
 
     public function onUserAfterSave($event): void
@@ -119,9 +188,9 @@ final class Moysrvphones extends CMSPlugin implements SubscriberInterface
 
         $jform = $app->input->post->get('jform', [], 'array');
         $payload = is_array($jform['moysrv_sms'] ?? null) ? $jform['moysrv_sms'] : [];
-        $action = (string) ($payload['action'] ?? '');
         $primaryId = (int) ($payload['primary_id'] ?? 0);
         $removeId = (int) ($payload['remove_id'] ?? 0);
+
         if ($primaryId > 0 || $removeId > 0) {
             try {
                 $registry = $this->phoneRegistryService();
@@ -150,49 +219,13 @@ final class Moysrvphones extends CMSPlugin implements SubscriberInterface
             return;
         }
 
-        if (!in_array($action, ['request', 'confirm'], true)) {
+        $action = (string) ($payload['action'] ?? '');
+        if ($action !== 'confirm') {
             return;
         }
 
         try {
             $session = $app->getSession();
-            $service = $this->phoneVerificationService();
-
-            if ($action === 'request') {
-                $phone = trim((string) ($payload['phone'] ?? ''));
-                if ($phone === '' || strlen($phone) > 40) {
-                    $app->enqueueMessage('Укажите корректный номер телефона.', 'warning');
-                    return;
-                }
-
-                $session->set(self::SESSION_CHALLENGE, '');
-                $session->set(self::SESSION_PHONE, '');
-                $session->set(self::SESSION_USER, 0);
-
-                $result = $service->request(
-                    $userId,
-                    $phone,
-                    (string) $app->input->server->getString('REMOTE_ADDR', '')
-                );
-                $status = (string) ($result['status'] ?? 'error');
-
-                if (in_array($status, ['accepted', 'unknown'], true) && !empty($result['challenge_id'])) {
-                    $session->set(self::SESSION_CHALLENGE, (string) $result['challenge_id']);
-                    $session->set(self::SESSION_PHONE, $phone);
-                    $session->set(self::SESSION_USER, $userId);
-                    $app->enqueueMessage(
-                        $status === 'accepted'
-                            ? 'Запрос принят модемом. Введите код из SMS в этом же разделе профиля.'
-                            : 'Результат отправки неизвестен. Если SMS пришло, введите код; повторной отправки автоматически не будет.',
-                        $status === 'accepted' ? 'message' : 'warning'
-                    );
-                } else {
-                    $app->enqueueMessage(self::requestMessage($status), 'warning');
-                }
-
-                return;
-            }
-
             $challengeId = (string) $session->get(self::SESSION_CHALLENGE, '');
             $challengeUser = (int) $session->get(self::SESSION_USER, 0);
             $postedChallenge = (string) ($payload['challenge_id'] ?? '');
@@ -205,7 +238,7 @@ final class Moysrvphones extends CMSPlugin implements SubscriberInterface
                 return;
             }
 
-            $result = $service->confirm($userId, $challengeId, $phone, $code);
+            $result = $this->phoneVerificationService()->confirm($userId, $challengeId, $phone, $code);
             $status = (string) ($result['status'] ?? 'error');
 
             if ($status === 'verified') {
@@ -241,6 +274,7 @@ final class Moysrvphones extends CMSPlugin implements SubscriberInterface
             'denied' => 'Запрос отклонён ограничениями защиты от злоупотреблений. Попробуйте позже.',
             'rejected' => 'Модем отклонил отправку SMS.',
             'disabled' => 'Отправка SMS отключена в настройках транспорта.',
+            'invalid' => 'Номер телефона имеет неверный формат.',
             default => 'Не удалось создать запрос подтверждения.',
         };
     }
