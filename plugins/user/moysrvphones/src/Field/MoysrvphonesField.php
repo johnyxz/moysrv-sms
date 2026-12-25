@@ -31,7 +31,7 @@ final class MoysrvphonesField extends FormField
 
         try {
             $db = Factory::getContainer()->get(DatabaseInterface::class);
-            $crypto = Factory::getContainer()->get(PhoneCrypto::class);
+            $crypto = (new PhoneCryptoFactory($db))->create();
             $table = $db->quoteName($db->replacePrefix('#__moysrv_sms_phones'));
             $rows = $db->setQuery(
                 'SELECT phone_ciphertext, is_primary, verified_at FROM ' . $table
