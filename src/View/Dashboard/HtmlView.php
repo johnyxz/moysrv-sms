@@ -5,6 +5,7 @@ namespace MOYSRV\Sms\Administrator\View\Dashboard;
 
 use Joomla\CMS\Factory;
 use Joomla\CMS\MVC\View\HtmlView as BaseHtmlView;
+use Joomla\CMS\Log\Log;
 use Joomla\Database\DatabaseInterface;
 use MOYSRV\Sms\Administrator\Service\Diagnostics;
 use MOYSRV\Sms\Administrator\Service\PhoneRegistry;
@@ -29,7 +30,17 @@ final class HtmlView extends BaseHtmlView
         try {
             $this->phones = (new PhoneRegistry($db, $container->get(PhoneCrypto::class)))->listRecent();
         } catch (\Throwable $e) {
-            $this->phones = ['rows' => [], 'error' => 'Не удалось загрузить криптографический ключ для расшифровки телефонов. Проверьте состояние секрета и резервную копию.'];
+            Log::add(
+                'MOYSRV SMS phone registry initialization failed: '
+                . $e::class . ': ' . $e->getMessage(),
+                Log::ERROR,
+                'com_moysrv_sms'
+            );
+
+            $this->phones = [
+                'rows' => [],
+                'error' => 'Не удалось загрузить криптографический ключ. Подробности записаны в журнал Joomla.',
+            ];
         }
 
         parent::display($tpl);
