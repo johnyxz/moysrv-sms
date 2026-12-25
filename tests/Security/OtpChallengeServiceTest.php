@@ -19,12 +19,12 @@ function challengeExpect(bool $condition, string $label): void
 }
 
 challengeExpect(HuaweiSmsTransport::normalizePhone('+7 (921) 123-45-67') === '79211234567', 'normalize international Russian phone');
-challengeExpect(HuaweiPhoneNormalizer::normalize('8 921 123-45-67') === '79211234567', 'normalize Russian domestic trunk prefix');
-challengeExpect(HuaweiPhoneNormalizer::normalize('9211234567') === '79211234567', 'normalize ten-digit default-country phone');
-challengeExpect(HuaweiPhoneNormalizer::normalize('00442079460000') === '442079460000', 'normalize international 00 prefix');
+challengeExpect(HuaweiSmsTransport::normalizePhone('8 921 123-45-67') === '79211234567', 'normalize Russian domestic trunk prefix');
+challengeExpect(HuaweiSmsTransport::normalizePhone('9211234567') === '79211234567', 'normalize ten-digit default-country phone');
+challengeExpect(HuaweiSmsTransport::normalizePhone('00442079460000') === '442079460000', 'normalize international 00 prefix');
 
 try {
-    HuaweiPhoneNormalizer::normalize('not-a-phone');
+    HuaweiSmsTransport::normalizePhone('not-a-phone');
     challengeExpect(false, 'reject invalid phone input');
 } catch (InvalidArgumentException) {
     challengeExpect(true, 'reject invalid phone input');
