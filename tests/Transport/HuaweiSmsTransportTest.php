@@ -21,8 +21,8 @@ expectSame('79211234567', HuaweiSmsTransport::normalizePhone('9211234567'), '10-
 expectSame('79211234567', HuaweiSmsTransport::normalizePhone('8 (921) 123-45-67'), 'Russian trunk prefix');
 expectSame('14155552671', HuaweiSmsTransport::normalizePhone('4155552671', '1'), 'generic default country code');
 
-$transport = new HuaweiSmsTransport('/path/that/does/not/exist');
-$result = $transport->send('+7 921 123-45-67', 'test', true, true);
+$transport = new HuaweiSmsTransport('/path/that/does/not/exist', 20, '1');
+$result = $transport->send('4155552671', 'test', true, true);
 expectSame(HuaweiSmsResult::ACCEPTED, $result->status, 'test mode validates without sending');
 
 $result = $transport->send('+7 921 123-45-67', 'test', false, false);
