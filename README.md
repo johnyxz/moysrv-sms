@@ -9,6 +9,7 @@ This project is being developed for MOYSRV and other Joomla administrators with 
 ## Current repository contents
 
 - Huawei helper transport adapter with argument-array process invocation, E.164 normalization, test mode and explicit accepted/rejected/unknown outcomes.
+- Initial transactional OTP challenge service for account-bound phone verification and post-password MFA, with single-use verification, persistent rate-limit buckets, lockouts and audit metadata. SMS dispatch and the standalone SMS-login flow are not yet integrated.
 - Initial MySQL schema for verified phone registry, OTP challenges, persistent rate limits, audit events and the component-owned SMS crypto secret.
 - Joomla database-backed `PhoneCryptoFactory`: initializes one 32-byte master secret during component installation and never overwrites an existing key.
 - Joomla component manifest, installer lifecycle and DI service provider for `PhoneCrypto`.
