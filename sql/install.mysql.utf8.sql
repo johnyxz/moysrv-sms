@@ -62,3 +62,15 @@ CREATE TABLE IF NOT EXISTS `#__moysrv_sms_audit` (
   KEY `idx_moysrv_sms_audit_user_time` (`user_id`, `created_at`),
   KEY `idx_moysrv_sms_audit_phone_time` (`phone_hash`, `created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Persistent component-owned SMS master secret.
+-- The application creates the singleton row on first use; SQL never generates
+-- or replaces key material. Joomla replaces #__ with the configured DB prefix.
+CREATE TABLE IF NOT EXISTS `#__moysrv_sms_crypto` (
+  `id` TINYINT UNSIGNED NOT NULL,
+  `secret_hex` CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `format_version` SMALLINT UNSIGNED NOT NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  CONSTRAINT `chk_moysrv_sms_crypto_singleton` CHECK (`id` = 1)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
