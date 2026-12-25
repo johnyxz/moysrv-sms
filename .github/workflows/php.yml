@@ -42,6 +42,11 @@ jobs:
               ET.parse(path)
               print('XML OK:', path)
           PY
+      - name: Profile plugin and registry syntax checks
+        run: |
+          php -l plugins/user/moysrvphones/src/Extension/Moysrvphones.php
+          php -l plugins/user/moysrvphones/src/Field/moysrvphones.php
+          php -l src/Security/PhoneRegistryService.php
       - name: Unit tests
         run: php tests/run.php
       - name: Build unified Joomla package
