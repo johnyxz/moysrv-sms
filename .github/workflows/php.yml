@@ -82,14 +82,14 @@ jobs:
             cd "${build}/package"
             zip -qr "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.3.zip" pkg_moysrv_sms.xml packages
           )
-          unzip -l "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.2.zip"
-          unzip -p "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.2.zip" packages/com_moysrv_sms.zip > "${RUNNER_TEMP}/component.zip"
+          unzip -l "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.3.zip"
+          unzip -p "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.3.zip" packages/com_moysrv_sms.zip > "${RUNNER_TEMP}/component.zip"
           unzip -t "${RUNNER_TEMP}/component.zip"
-          unzip -p "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.2.zip" packages/plg_user_moysrvphones.zip > "${RUNNER_TEMP}/plugin.zip"
+          unzip -p "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.3.zip" packages/plg_user_moysrvphones.zip > "${RUNNER_TEMP}/plugin.zip"
           unzip -t "${RUNNER_TEMP}/plugin.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: pkg_moysrv_sms-0.5.3
-          path: pkg_moysrv_sms-0.5.2.zip
+          path: pkg_moysrv_sms-0.5.3.zip
           if-no-files-found: error
           retention-days: 14
