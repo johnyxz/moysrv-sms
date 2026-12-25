@@ -1,0 +1,48 @@
+<?php
+/**
+ * MOYSRV SMS Joomla component service provider.
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+\defined('_JEXEC') or die;
+
+use Joomla\CMS\Dispatcher\ComponentDispatcherFactoryInterface;
+use Joomla\CMS\Extension\Component;
+use Joomla\CMS\Extension\ComponentInterface;
+use Joomla\CMS\Extension\Service\Provider\ComponentDispatcherFactory as ComponentDispatcherFactoryProvider;
+use Joomla\CMS\Extension\Service\Provider\MVCFactory as MVCFactoryProvider;
+use Joomla\Database\DatabaseInterface;
+use Joomla\DI\Container;
+use Joomla\DI\ServiceProviderInterface;
+use MOYSRV\Sms\Security\PhoneCrypto;
+use MOYSRV\Sms\Security\PhoneCryptoFactory;
+
+return new class () implements ServiceProviderInterface {
+    public function register(Container $container): void
+    {
+        $componentNamespace = '\\MOYSRV\\Sms';
+
+        $container->registerServiceProvider(new MVCFactoryProvider($componentNamespace));
+        $container->registerServiceProvider(new ComponentDispatcherFactoryProvider($componentNamespace));
+
+        $container->set(
+            PhoneCryptoFactory::class,
+            static fn (Container $container): PhoneCryptoFactory =>
+                new PhoneCryptoFactory($container->get(DatabaseInterface::class))
+        );
+
+        // Runtime resolution only loads the persisted key. It never creates
+        // a replacement if the crypto row is missing.
+        $container->set(
+            PhoneCrypto::class,
+            static fn (Container $container): PhoneCrypto =>
+                $container->get(PhoneCryptoFactory::class)->create()
+        );
+
+        $container->set(
+            ComponentInterface::class,
+            static fn (Container $container): Component =>
+                new Component($container->get(ComponentDispatcherFactoryInterface::class))
+        );
+    }
+};
