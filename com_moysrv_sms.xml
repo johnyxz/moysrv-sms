@@ -20,7 +20,6 @@
     </sql>
   </uninstall>
   <administration>
-    <menu>MOYSRV SMS</menu>
     <files folder=".">
       <folder>services</folder>
       <folder>src</folder>
