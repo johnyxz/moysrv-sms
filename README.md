@@ -1,39 +1,49 @@
 # MOYSRV SMS
 
-**Status: WIP — architecture and implementation in progress. Not an installable release.**
+**Status: WIP — active development. Not an installable Joomla release.**
 
-MOYSRV SMS is an open-source Joomla SMS integration intended to use a locally controlled Huawei HiLink modem instead of a commercial SMS gateway API.
+Open-source Joomla SMS integration using a locally controlled Huawei HiLink modem instead of a commercial SMS gateway API.
 
-The project starts from the GPL-licensed kwtSMS for Joomla codebase. Original copyright and license notices will be retained in files derived from upstream; MOYSRV changes will be identified separately.
+This project is being developed for MOYSRV and other Joomla administrators with compatible Huawei HiLink SMS hardware.
 
-## Goals
+## Current repository contents
 
-- Native Joomla component and plugins, compatible with the MOYSRV Joomla 6 deployment.
-- Huawei HiLink transport through the existing host helper at `/usr/local/bin/huawei-sms`.
-- Preserve Joomla username/password authentication.
-- Keep SMS two-factor authentication after password authentication separate from standalone SMS login.
-- Add an independently designed standalone phone-number + one-time-code login flow.
+- Huawei helper transport adapter with argument-array process invocation, E.164 normalization, test mode and explicit accepted/rejected/unknown outcomes.
+- Initial MySQL schema for verified phone registry, OTP challenges, persistent rate limits and audit events.
+- Architecture, database, security and implementation roadmap documentation.
+- PHP syntax/test workflow for GitHub Actions.
+
+This is a development repository. It does not yet include a complete Joomla package manifest, administrator component, login integration or a production-ready MFA plugin. Do not install it on a production site.
+
+## Core goals
+
+- Joomla 6-compatible package and administrator component.
+- Existing host helper `/usr/local/bin/huawei-sms` as the only SMS transport boundary.
+- Preserve normal Joomla username/password authentication.
+- Keep SMS MFA after password authentication separate from standalone SMS login.
+- Add a standalone phone-number + one-time-code login flow without weakening the normal login.
 - Support up to five independently verified phone numbers per Joomla account, with one primary number.
-- Apply abuse controls across phone number, IP address, account and site, with persistent lockouts and audit history.
+- Enforce limits across phone, IP, account and global site budgets, with persistent lockouts and audit history.
 - Keep SMS delivery failures from breaking unrelated Joomla operations.
-- Provide safe test mode and privacy-conscious logs.
 
-## Current state
+## Huawei helper contract
 
-This repository is being initialized. No installable package is published yet. Do not install this repository on a production Joomla site.
-
-See [Architecture](docs/ARCHITECTURE.md), [Roadmap](docs/ROADMAP.md), and [Security](SECURITY.md).
-
-## Transport contract
-
-The Joomla extension calls the existing host helper using an argument array (never shell-concatenated input):
+The adapter invokes the pre-existing helper as an argument array, never as a shell-concatenated command:
 
 ```text
 /usr/local/bin/huawei-sms +79991234567 "message text"
 ```
 
-The helper is expected to be root-owned and executable by the configured service context. The extension must not replace, rewrite, chmod, or chown the helper. A successful helper exit means the modem accepted the request; it is not proof of handset delivery. Ambiguous failures must not trigger automatic retries.
+The extension must not replace, rewrite, chmod or chown the helper. A successful helper exit means the modem accepted the request; it does not prove handset delivery. An ambiguous timeout is classified as unknown and is never automatically retried.
+
+## Development checks
+
+```sh
+php -l src/Transport/HuaweiSmsResult.php
+php -l src/Transport/HuaweiSmsTransport.php
+php tests/run.php
+```
 
 ## License and attribution
 
-GPL-2.0-or-later. This project is derived from kwtSMS for Joomla; upstream notices and attribution remain with the original work. MOYSRV modifications are marked separately. See [NOTICE.md](NOTICE.md).
+GPL-2.0-or-later. The intended upstream starting point is kwtSMS for Joomla by kwtSMS / BoxLink Center. Original copyright and license notices must be retained in any files actually derived from upstream. MOYSRV-authored code is marked separately. See [NOTICE.md](NOTICE.md).
