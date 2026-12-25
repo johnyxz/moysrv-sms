@@ -13,6 +13,7 @@ use Joomla\CMS\Factory;
 use Joomla\CMS\Form\FormHelper;
 use Joomla\CMS\Plugin\CMSPlugin;
 use Joomla\CMS\Event\Model\PrepareFormEvent;
+use Joomla\CMS\Event\Plugin\AjaxEvent;
 use Joomla\CMS\Session\Session;
 use Joomla\Event\DispatcherInterface;
 use Joomla\Event\Priority;
@@ -102,29 +103,31 @@ final class Moysrvphones extends CMSPlugin implements SubscriberInterface
     /**
      * com_ajax endpoint. The account ID is always taken from the authenticated
      * Joomla identity; a caller cannot request an SMS for another account.
-     *
-     * @return array<string,mixed>
      */
-    public function onAjaxMoysrvphones(): array
+    public function onAjaxMoysrvphones(AjaxEvent $event): void
     {
         $app = Factory::getApplication();
         $identity = $app->getIdentity();
 
         if (strtoupper((string) $app->input->getMethod()) !== 'POST') {
-            return ['status' => 'error', 'message' => 'Разрешён только POST-запрос.'];
+            $event->addResult(['status' => 'error', 'message' => 'Разрешён только POST-запрос.']);
+            return;
         }
 
         if ($identity->guest) {
-            return ['status' => 'unauthorized', 'message' => 'Войдите в аккаунт заново.'];
+            $event->addResult(['status' => 'unauthorized', 'message' => 'Войдите в аккаунт заново.']);
+            return;
         }
 
         if (!Session::checkToken('post')) {
-            return ['status' => 'csrf', 'message' => 'Сессия формы устарела. Обновите страницу профиля.'];
+            $event->addResult(['status' => 'csrf', 'message' => 'Сессия формы устарела. Обновите страницу профиля.']);
+            return;
         }
 
         $phone = trim((string) $app->input->post->getString('phone', ''));
         if ($phone === '' || strlen($phone) > 40) {
-            return ['status' => 'invalid', 'message' => 'Укажите корректный номер телефона.'];
+            $event->addResult(['status' => 'invalid', 'message' => 'Укажите корректный номер телефона.']);
+            return;
         }
 
         try {
@@ -146,24 +149,25 @@ final class Moysrvphones extends CMSPlugin implements SubscriberInterface
                 $session->set(self::SESSION_PHONE, $phone);
                 $session->set(self::SESSION_USER, $userId);
 
-                return [
+                $event->addResult([
                     'status' => $status,
                     'challenge_id' => (string) $result['challenge_id'],
                     'message' => $status === 'accepted'
                         ? 'Запрос принят модемом. Доставка SMS на телефон ещё не подтверждена.'
                         : 'Результат отправки неизвестен. Если SMS пришло, введите код. Не запрашивайте повторную отправку.',
-                ];
+                ]);
+                return;
             }
 
-            return [
+            $event->addResult([
                 'status' => $status,
                 'message' => self::requestMessage($status),
-            ];
+            ]);
         } catch (Throwable $e) {
-            return [
+            $event->addResult([
                 'status' => 'error',
                 'message' => 'Не удалось выполнить запрос SMS. Проверьте состояние MOYSRV SMS.',
-            ];
+            ]);
         }
     }
 
