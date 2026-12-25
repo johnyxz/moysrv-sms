@@ -5,16 +5,16 @@
  */
 declare(strict_types=1);
 
-namespace MOYSRV\\Plugin\\User\\Moysrvphones\\Field;
+namespace MOYSRV\Plugin\User\Moysrvphones\Field;
 
-\\defined('_JEXEC') or die;
+\defined('_JEXEC') or die;
 
-use Joomla\\CMS\\Factory;
-use Joomla\\CMS\\Form\\FormField;
-use Joomla\\CMS\\Router\\Route;
-use Joomla\\CMS\\Session\\Session;
-use Joomla\\Database\\DatabaseInterface;
-use MOYSRV\\Sms\\Security\\PhoneCryptoFactory;
+use Joomla\CMS\Factory;
+use Joomla\CMS\Form\FormField;
+use Joomla\CMS\Router\Route;
+use Joomla\CMS\Session\Session;
+use Joomla\Database\DatabaseInterface;
+use MOYSRV\Sms\Security\PhoneCryptoFactory;
 use Throwable;
 
 final class MoysrvphonesField extends FormField
