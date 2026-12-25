@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../../src/Security/PhoneCrypto.php';
 
-use MOYSRV\\Sms\\Security\\PhoneCrypto;
+use MOYSRV\Sms\Security\PhoneCrypto;
 
 function cryptoExpect(bool $condition, string $label): void
 {
