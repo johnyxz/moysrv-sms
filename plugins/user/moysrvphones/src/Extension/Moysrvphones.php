@@ -31,6 +31,7 @@ final class Moysrvphones extends CMSPlugin implements SubscriberInterface
     private const SESSION_CHALLENGE = 'plg_user_moysrvphones.challenge_id';
     private const SESSION_PHONE = 'plg_user_moysrvphones.challenge_phone';
     private const SESSION_USER = 'plg_user_moysrvphones.challenge_user';
+    private const SESSION_RESEND_AT = 'plg_user_moysrvphones.resend_at';
 
     public static function getSubscribedEvents(): array
     {
@@ -133,9 +134,21 @@ final class Moysrvphones extends CMSPlugin implements SubscriberInterface
         try {
             $userId = (int) $identity->id;
             $session = $app->getSession();
-            $session->set(self::SESSION_CHALLENGE, '');
-            $session->set(self::SESSION_PHONE, '');
-            $session->set(self::SESSION_USER, 0);
+            $currentChallenge = (string) $session->get(self::SESSION_CHALLENGE, '');
+            $currentUser = (int) $session->get(self::SESSION_USER, 0);
+            $resendAt = (int) $session->get(self::SESSION_RESEND_AT, 0);
+
+            // A two-minute resend cooldown is enforced server-side as well as
+            // displayed in the profile. It does not change OTP policy or limits.
+            if ($currentChallenge !== '' && $currentUser === $userId && $resendAt > time()) {
+                $remaining = $resendAt - time();
+                $event->addResult([
+                    'status' => 'resend_wait',
+                    'retry_after' => $remaining,
+                    'message' => 'Повторная отправка будет доступна через ' . $remaining . ' сек.',
+                ]);
+                return;
+            }
 
             $result = $this->phoneVerificationService()->request(
                 $userId,
@@ -145,16 +158,19 @@ final class Moysrvphones extends CMSPlugin implements SubscriberInterface
             $status = (string) ($result['status'] ?? 'error');
 
             if (in_array($status, ['accepted', 'unknown'], true) && !empty($result['challenge_id'])) {
+                $nextResendAt = time() + 120;
                 $session->set(self::SESSION_CHALLENGE, (string) $result['challenge_id']);
                 $session->set(self::SESSION_PHONE, $phone);
                 $session->set(self::SESSION_USER, $userId);
+                $session->set(self::SESSION_RESEND_AT, $nextResendAt);
 
                 $event->addResult([
                     'status' => $status,
                     'challenge_id' => (string) $result['challenge_id'],
+                    'resend_at' => $nextResendAt,
                     'message' => $status === 'accepted'
-                        ? 'Запрос принят модемом. Доставка SMS на телефон ещё не подтверждена.'
-                        : 'Результат отправки неизвестен. Если SMS пришло, введите код. Не запрашивайте повторную отправку.',
+                        ? 'Ожидаем SMS. Модем принял запрос, доставка на телефон ещё не подтверждена.'
+                        : 'Результат отправки неизвестен. Если SMS пришло, введите код. Повторный запрос будет доступен через две минуты.',
                 ]);
                 return;
             }
@@ -249,6 +265,7 @@ final class Moysrvphones extends CMSPlugin implements SubscriberInterface
                 $session->set(self::SESSION_CHALLENGE, '');
                 $session->set(self::SESSION_PHONE, '');
                 $session->set(self::SESSION_USER, 0);
+                $session->set(self::SESSION_RESEND_AT, 0);
                 $app->enqueueMessage('Номер подтверждён и добавлен в защищённый реестр.', 'message');
             } else {
                 $app->enqueueMessage(self::confirmMessage($status, $result), 'warning');
@@ -276,6 +293,7 @@ final class Moysrvphones extends CMSPlugin implements SubscriberInterface
     {
         return match ($status) {
             'denied' => 'Запрос отклонён ограничениями защиты от злоупотреблений. Попробуйте позже.',
+            'resend_wait' => 'Подождите завершения двухминутного интервала перед повторной отправкой.',
             'rejected' => 'Модем отклонил отправку SMS.',
             'disabled' => 'Отправка SMS отключена в настройках транспорта.',
             'invalid' => 'Номер телефона имеет неверный формат.',
