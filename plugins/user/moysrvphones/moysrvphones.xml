@@ -4,7 +4,7 @@
   <author>MOYSRV</author>
   <creationDate>2026-12</creationDate>
   <license>GPL-2.0-or-later</license>
-  <version>1.0.4</version>
+  <version>1.0.5</version>
   <description>Подтверждение и управление номерами телефона в профиле Joomla через MOYSRV SMS.</description>
   <namespace path="src">MOYSRV\Plugin\User\Moysrvphones</namespace>
   <scriptfile>script.php</scriptfile>
