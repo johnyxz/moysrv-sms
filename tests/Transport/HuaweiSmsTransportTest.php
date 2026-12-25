@@ -19,6 +19,7 @@ function expectSame(string $expected, string $actual, string $label): void
 expectSame('79211234567', HuaweiSmsTransport::normalizePhone('+7 921 123-45-67'), 'E.164 formatted +7');
 expectSame('79211234567', HuaweiSmsTransport::normalizePhone('9211234567'), '10-digit Russian mobile');
 expectSame('79211234567', HuaweiSmsTransport::normalizePhone('8 (921) 123-45-67'), 'Russian trunk prefix');
+expectSame('14155552671', HuaweiSmsTransport::normalizePhone('4155552671', '1'), 'generic default country code');
 
 $transport = new HuaweiSmsTransport('/path/that/does/not/exist');
 $result = $transport->send('+7 921 123-45-67', 'test', true, true);
