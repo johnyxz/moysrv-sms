@@ -19,6 +19,7 @@ use Joomla\Database\DatabaseInterface;
 use InvalidArgumentException;
 use RuntimeException;
 use Throwable;
+use MOYSRV\Sms\Transport\HuaweiSmsTransport;
 
 final class OtpChallengeService
 {
@@ -48,7 +49,7 @@ final class OtpChallengeService
             throw new InvalidArgumentException('OTP account or purpose is invalid.');
         }
 
-        $normalizedPhone = HuaweiPhoneNormalizer::normalize($phone);
+        $normalizedPhone = HuaweiSmsTransport::normalizePhone($phone);
         $phoneHash = $this->crypto->phoneHash($normalizedPhone);
         $ipHash = $this->crypto->ipHash($ipAddress);
         $policy = OtpPolicy::normalizeLimits($this->limits);
@@ -330,30 +331,3 @@ final class OtpChallengeService
     }
 }
 
-/**
- * Small adapter keeps the normalizer independent from executing the transport.
- */
-final class HuaweiPhoneNormalizer
-{
-    public static function normalize(string $phone): string
-    {
-        $digits = preg_replace('/\D+/', '', trim($phone));
-        if (!is_string($digits) || $digits === '') {
-            throw new InvalidArgumentException('Phone number is empty.');
-        }
-
-        if (str_starts_with($digits, '00')) {
-            $digits = substr($digits, 2);
-        } elseif (strlen($digits) === 10) {
-            $digits = '7' . $digits;
-        } elseif (strlen($digits) === 11 && $digits[0] === '8') {
-            $digits = '7' . substr($digits, 1);
-        }
-
-        if (!preg_match('/^[1-9][0-9]{7,14}$/', $digits)) {
-            throw new InvalidArgumentException('Phone number is not a valid E.164 number.');
-        }
-
-        return $digits;
-    }
-}
