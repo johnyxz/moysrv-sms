@@ -14,8 +14,10 @@ use Joomla\CMS\Form\Form;
 use Joomla\CMS\Plugin\CMSPlugin;
 use Joomla\Event\DispatcherInterface;
 use Joomla\Event\SubscriberInterface;
-use MOYSRV\Sms\Security\PhoneCrypto;
+use MOYSRV\Sms\Security\PhoneCryptoFactory;
+use MOYSRV\Sms\Security\OtpChallengeService;
 use MOYSRV\Sms\Security\PhoneVerificationService;
+use MOYSRV\Sms\Transport\HuaweiSmsTransport;
 use Joomla\Database\DatabaseInterface;
 use Throwable;
 
@@ -86,7 +88,7 @@ final class Moysrvphones extends CMSPlugin implements SubscriberInterface
         $isNew = $event->getIsNew();
         $success = $event->getSavingResult();
 
-        if (!$success || $isNew || !is_object($user) || (int) ($user->id ?? 0) < 1) {
+        if (!$success || $isNew || !is_array($user) || (int) ($user['id'] ?? 0) < 1) {
             return;
         }
 
