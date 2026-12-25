@@ -4,7 +4,7 @@ This document describes the MOYSRV security primitives currently implemented in 
 
 ## Key derivation
 
-`MOYSRV\\Sms\\Security\\PhoneCrypto` accepts the Joomla application secret as master key material. It requires at least 32 bytes and derives independent 32-byte keys using HKDF-SHA-256:
+`PhoneCryptoFactory` loads a single 32-byte SMS master secret from `#__moysrv_sms_crypto`. The row is created on first use if absent. The secret is stored as 64 lowercase hexadecimal characters and decoded to 32 raw bytes before constructing `PhoneCrypto`. The factory refuses malformed or unsupported records and never silently replaces them. `PhoneCrypto` derives independent 32-byte keys using HKDF-SHA-256:
 
 - `moysrv-sms/phone-encryption/v1` for authenticated encryption;
 - `moysrv-sms/phone-lookup/v1` for blind indexes and OTP hashes.
@@ -13,9 +13,9 @@ The master secret and derived keys must never be committed or logged. The master
 
 ## Persistent secret and recovery
 
-The component owns one singleton row in \`#__moysrv_sms_crypto\` (ID 1). Its \`secret_hex\` value is generated with \`random_bytes(32)\` on first use and inserted with \`INSERT IGNORE\`, so concurrent first requests cannot replace the winning key. Updates never regenerate or overwrite an existing row. \`format_version\` currently must be \`1\`; unknown versions, malformed values and missing/unreadable tables fail closed. Do not delete this row while encrypted phone data exists. Include this table in every Joomla database backup and restore it together with the phone registry. If the database is restored without this row, existing ciphertext and keyed indexes cannot be recovered; do not generate a replacement key and pretend the old data is usable.
+The component owns one singleton row in `#__moysrv_sms_crypto` (ID 1). Its `secret_hex` value is generated with `random_bytes(32)` on first use and inserted with `INSERT IGNORE`, so concurrent first requests cannot replace the winning key. Updates never regenerate or overwrite an existing row. `format_version` currently must be `1`; unknown versions, malformed values and missing/unreadable tables fail closed. Do not delete this row while encrypted phone data exists. Include this table in every Joomla database backup and restore it together with the phone registry. If the database is restored without this row, existing ciphertext and keyed indexes cannot be recovered; do not generate a replacement key and pretend the old data is usable.
 
-The SQL schema is in \`sql/install.mysql.utf8.sql\`. The current repository is still a development library and does not yet contain a Joomla extension manifest/installer hook; the factory lazily initializes the row when first invoked after the schema has been applied.
+The SQL schema is in `sql/install.mysql.utf8.sql`. The current repository is still a development library and does not yet contain a Joomla extension manifest/installer hook; the factory lazily initializes the row when first invoked after the schema has been applied.
 
 ## Phone storage
 
