@@ -165,6 +165,18 @@ final class OtpChallengeService
 
             $now = time();
             $nowSql = gmdate('Y-m-d H:i:s', $now);
+            $lockedUntil = $row['locked_until'] === null ? 0 : self::parseUtc((string) $row['locked_until']);
+            $accountHash = hash('sha256', "moysrv-sms:account\0" . $userId);
+            $persistentBlock = max(
+                $this->getBlock('phone', (string) $row['phone_hash']),
+                $this->getBlock('ip', (string) $row['ip_hash']),
+                $this->getBlock('account', $accountHash)
+            );
+            if ($lockedUntil > $now || $persistentBlock > $now) {
+                $this->db->transactionCommit();
+                return ['status' => 'locked'];
+            }
+
             if ($row['consumed_at'] !== null) {
                 $this->db->transactionCommit();
                 return ['status' => 'consumed'];
@@ -174,12 +186,6 @@ final class OtpChallengeService
             if ($expiresAt === 0 || OtpPolicy::isExpired($expiresAt, $now)) {
                 $this->db->transactionCommit();
                 return ['status' => 'expired'];
-            }
-
-            $lockedUntil = $row['locked_until'] === null ? 0 : self::parseUtc((string) $row['locked_until']);
-            if ($lockedUntil > $now) {
-                $this->db->transactionCommit();
-                return ['status' => 'locked'];
             }
 
             if ($this->crypto->verifyOtp($code, $purpose, $userId, (string) $row['code_hash'])) {
@@ -202,6 +208,7 @@ final class OtpChallengeService
             $update = 'UPDATE ' . $this->table(self::CHALLENGE_TABLE)
                 . ' SET attempts = ' . $failure['attempts']
                 . ', locked_until = ' . ($newLock === null ? 'NULL' : $this->db->quote($newLock))
+                . ', consumed_at = ' . ($newLock === null ? 'consumed_at' : $this->db->quote($nowSql))
                 . ' WHERE id = ' . $this->db->quote($challengeId);
             $this->db->setQuery($update)->execute();
 
