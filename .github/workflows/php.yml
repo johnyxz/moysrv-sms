@@ -45,11 +45,11 @@ jobs:
           package_dir="${RUNNER_TEMP}/moysrv-sms-package"
           mkdir -p "${package_dir}"
           cp com_moysrv_sms.xml script.php "${package_dir}/"
-          cp -a services src sql "${package_dir}/"
+          cp -a services src sql tmpl "${package_dir}/"
           (
             cd "${package_dir}"
             zip -qr "${GITHUB_WORKSPACE}/com_moysrv_sms-0.2.0.zip" \
-              com_moysrv_sms.xml script.php services src sql
+              com_moysrv_sms.xml script.php services src sql tmpl
           )
           unzip -l "${GITHUB_WORKSPACE}/com_moysrv_sms-0.1.1.zip"
       - uses: actions/upload-artifact@v4
