@@ -7,7 +7,7 @@
  */
 declare(strict_types=1);
 
-namespace MOYSRV\Sms\Transport;
+namespace MOYSRV\\Sms\\Transport;
 
 final class HuaweiSmsResult
 {
@@ -19,7 +19,8 @@ final class HuaweiSmsResult
     public function __construct(
         public readonly string $status,
         public readonly string $message,
-        public readonly ?int $exitCode = null
+        public readonly ?int $exitCode = null,
+        public readonly bool $retryable = false
     ) {
     }
 
