@@ -11,12 +11,21 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      # Use the advertised branch/PR ref. Fetching github.sha directly can fail
-      # on repositories whose object IDs are not advertised as remote refs.
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref }}
-          fetch-depth: 1
+      # GitHub's SHA-256 object-format repositories are not yet compatible
+      # with the SHA-1 repository initialization used by actions/checkout.
+      # Download the exact event commit through the GitHub archive API instead.
+      - name: Download source archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/tarball/${GITHUB_SHA}" \
+            --output "${RUNNER_TEMP}/source.tar.gz"
+          tar -xzf "${RUNNER_TEMP}/source.tar.gz" \
+            --strip-components=1 -C "${GITHUB_WORKSPACE}"
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.2'
