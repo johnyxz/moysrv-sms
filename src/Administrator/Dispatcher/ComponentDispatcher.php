@@ -8,13 +8,13 @@ namespace MOYSRV\Sms\Administrator\Dispatcher;
 
 \defined('_JEXEC') or die;
 
-use Joomla\CMS\Dispatcher\ComponentDispatcher;
+use Joomla\CMS\Dispatcher\ComponentDispatcher as BaseComponentDispatcher;
 
 /**
  * Base dispatcher for the MOYSRV SMS administrator component.
  *
  * Feature controllers are added as the administrator interface is implemented.
  */
-final class MoysrvSmsDispatcher extends ComponentDispatcher
+final class ComponentDispatcher extends BaseComponentDispatcher
 {
 }
