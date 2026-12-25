@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+ * @package     kwtSMS for Joomla
+ * @copyright   Copyright (C) 2025 kwtSMS. All rights reserved.
+ * @license     GNU General Public License version 2 or later; see LICENSE
+-->
+<form>
+    <fields name="params">
+        <fieldset name="basic" label="PLG_TASK_KWTSMS_SYNC_FIELDSET_BASIC">
+        </fieldset>
+    </fields>
+</form>

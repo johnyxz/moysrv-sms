@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+ * @package     kwtSMS for Joomla
+ * @copyright   Copyright (C) 2025 kwtSMS. All rights reserved.
+ * @license     GNU General Public License version 2 or later; see LICENSE
+-->
+<extension type="plugin" group="system" method="upgrade">
+    <name>plg_system_kwtsms</name>
+    <author>kwtSMS</author>
+    <authorEmail>support@kwtsms.com</authorEmail>
+    <authorUrl>https://www.kwtsms.com</authorUrl>
+    <creationDate>2026-11-07</creationDate>
+    <version>1.4.2</version>
+    <description>PLG_SYSTEM_KWTSMS_DESCRIPTION</description>
+    <license>GPL v2 or later</license>
+    <namespace path="src">KwtSMS\Plugin\System\Kwtsms</namespace>
+    <files>
+        <filename plugin="kwtsms">services/provider.php</filename>
+        <folder>language</folder>
+        <folder>src</folder>
+    </files>
+    <languages>
+        <language tag="en-GB">language/en-GB.plg_system_kwtsms.ini</language>
+        <language tag="en-GB">language/en-GB.plg_system_kwtsms.sys.ini</language>
+        <language tag="ar-AA">language/ar-AA.plg_system_kwtsms.ini</language>
+        <language tag="ar-AA">language/ar-AA.plg_system_kwtsms.sys.ini</language>
+    </languages>
+</extension>

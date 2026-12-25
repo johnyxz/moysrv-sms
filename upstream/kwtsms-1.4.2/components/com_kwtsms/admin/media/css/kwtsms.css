@@ -1,0 +1,122 @@
+/* kwtSMS Admin CSS - extends Joomla Atum, does not replace it */
+
+/* theme tokens.
+   Host dark mechanism: Atum puts data-bs-theme="dark" (and data-color-scheme="dark") on <html>, for the user's choice and for
+   OS-follow mode (template.es6.js, joomla:color-scheme-change); source
+   https://github.com/joomla/joomla-cms/blob/5.4-dev/administrator/templates/atum/index.php .
+   So no OS media block here: Atum already turns the OS setting into the attribute.
+   Brand orange #FFA200, white text on orange and the solid badge fills stay the same in both modes. */
+:root {
+    --kwtsms-muted: var(--bs-secondary-color, #6c757d);
+    --kwtsms-log-info: #17a2b8;
+    --kwtsms-log-warning: #ffc107;
+    --kwtsms-log-error: #dc3545;
+}
+
+[data-bs-theme="dark"] {
+    --kwtsms-log-info: #6edff6;
+    --kwtsms-log-warning: #ffda6a;
+    --kwtsms-log-error: #ea868f;
+}
+
+/* Brand accent color: #FFA200 (kwtSMS orange) */
+
+/* Active tab indicator */
+.kwtsms-tabs .nav-tabs .nav-link.active,
+.kwtsms-tabs .nav-tabs .nav-link:hover {
+    border-bottom-color: #FFA200;
+    color: #FFA200;
+}
+
+/* Card header accent */
+.kwtsms-card-header {
+    background-color: #FFA200;
+    color: #ffffff;
+    font-weight: 600;
+}
+
+/* Primary button variant */
+.btn-kwtsms,
+button.btn-kwtsms,
+a.btn-kwtsms {
+    background-color: #FFA200 !important;
+    border: 2px solid #FFA200 !important;
+    color: #ffffff !important;
+    font-weight: 700;
+    padding: 10px 24px;
+    border-radius: 6px;
+    cursor: pointer;
+    text-decoration: none;
+    display: inline-block;
+}
+
+.btn-kwtsms:hover,
+.btn-kwtsms:focus,
+button.btn-kwtsms:hover,
+a.btn-kwtsms:hover {
+    background-color: #cc8200 !important;
+    border-color: #cc8200 !important;
+    color: #ffffff !important;
+}
+
+/* Status badge variants */
+.badge-kwtsms-ok {
+    background-color: #28a745;
+}
+
+.badge-kwtsms-error {
+    background-color: #dc3545;
+}
+
+.badge-kwtsms-warning {
+    background-color: #ffc107;
+    color: #212529;
+}
+
+.badge-kwtsms-info {
+    background-color: #17a2b8;
+}
+
+/* Dashboard status cards */
+.kwtsms-status-card {
+    border-left: 4px solid #FFA200;
+    transition: box-shadow 0.2s ease;
+}
+
+.kwtsms-status-card:hover {
+    box-shadow: 0 2px 8px rgba(255, 162, 0, 0.2);
+}
+
+.kwtsms-status-value {
+    font-size: 1.5rem;
+    font-weight: 700;
+    color: #FFA200;
+}
+
+/* Log level color coding */
+.kwtsms-log-debug  { color: var(--kwtsms-muted, #6c757d); }
+.kwtsms-log-info   { color: var(--kwtsms-log-info, #17a2b8); }
+.kwtsms-log-warning { color: var(--kwtsms-log-warning, #ffc107); }
+.kwtsms-log-error  { color: var(--kwtsms-log-error, #dc3545); }
+
+/* Template character counter */
+.kwtsms-char-counter {
+    font-size: 0.875rem;
+    color: var(--kwtsms-muted, #6c757d);
+    text-align: right;
+    margin-top: 0.25rem;
+}
+
+.kwtsms-char-counter.warning {
+    color: var(--kwtsms-log-warning, #ffc107);
+}
+
+.kwtsms-char-counter.danger {
+    color: var(--kwtsms-log-error, #dc3545);
+}
+
+/* Arabic layout support */
+[dir="rtl"] .kwtsms-status-card {
+    border-left: none;
+    border-right: 4px solid #FFA200;
+}

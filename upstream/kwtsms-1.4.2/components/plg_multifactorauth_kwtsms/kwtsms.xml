@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+ * FILE:      src/plg_multifactorauth_kwtsms/kwtsms.xml
+ * AUTHOR:    kwtSMS integration
+ * WHAT:      Manifest of the kwtSMS multi-factor authentication plugin (SMS login code).
+ * WHY:       Adds "SMS code" as a second login step in the Joomla 4.2+ MFA framework.
+ * USAGE:     Installed by pkg_kwtsms. Enable it under System > Plugins, then users add the method in their profile.
+ * DEPENDS:   com_kwtsms (send service and settings), Joomla 4.2 or later.
+ *
+ * @package     kwtSMS for Joomla
+ * @copyright   Copyright (C) 2025 kwtSMS. All rights reserved.
+ * @license     GNU General Public License version 2 or later; see LICENSE
+-->
+<extension type="plugin" group="multifactorauth" method="upgrade">
+    <name>plg_multifactorauth_kwtsms</name>
+    <author>kwtSMS</author>
+    <authorEmail>support@kwtsms.com</authorEmail>
+    <authorUrl>https://www.kwtsms.com</authorUrl>
+    <creationDate>2026-12-03</creationDate>
+    <version>1.4.2</version>
+    <description>PLG_MULTIFACTORAUTH_KWTSMS_DESCRIPTION</description>
+    <license>GPL v2 or later</license>
+    <namespace path="src">KwtSMS\Plugin\Multifactorauth\Kwtsms</namespace>
+    <files>
+        <filename plugin="kwtsms">services/provider.php</filename>
+        <folder>language</folder>
+        <folder>src</folder>
+    </files>
+    <media destination="plg_multifactorauth_kwtsms" folder="media">
+        <folder>images</folder>
+    </media>
+    <languages>
+        <language tag="en-GB">language/en-GB.plg_multifactorauth_kwtsms.ini</language>
+        <language tag="en-GB">language/en-GB.plg_multifactorauth_kwtsms.sys.ini</language>
+        <language tag="ar-AA">language/ar-AA.plg_multifactorauth_kwtsms.ini</language>
+        <language tag="ar-AA">language/ar-AA.plg_multifactorauth_kwtsms.sys.ini</language>
+    </languages>
+</extension>
