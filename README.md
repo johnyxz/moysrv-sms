@@ -1,6 +1,6 @@
 # MOYSRV SMS
 
-**Status: WIP — active development. Version 0.2.0 adds a Joomla administrator dashboard with environment/Huawei-helper diagnostics and a read-only decrypted phone registry; SMS sending and login integration are not enabled.**
+**Status: WIP — active development. Version 0.3.0 adds the first connected phone-verification workflow: account-bound OTP challenges, Huawei helper dispatch-state tracking, and atomic registration of verified encrypted phone numbers. A public Joomla form and login/MFA integration are not yet enabled.**
 
 Open-source Joomla SMS integration using a locally controlled Huawei HiLink modem instead of a commercial SMS gateway API.
 
@@ -9,15 +9,17 @@ This project is being developed for MOYSRV and other Joomla administrators with 
 ## Current repository contents
 
 - Huawei helper transport adapter with argument-array process invocation, E.164 normalization, test mode and explicit accepted/rejected/unknown outcomes.
-- Initial transactional OTP challenge service for account-bound phone verification and post-password MFA, with single-use verification, persistent rate-limit buckets, lockouts and audit metadata. SMS dispatch and the standalone SMS-login flow are not yet integrated.
+- Transactional OTP challenge service with single-use verification, persistent rate-limit buckets, lockouts and audit metadata.
+- `PhoneVerificationService` coordinates OTP creation, Huawei helper invocation and ACCEPTED/REJECTED/UNKNOWN dispatch outcomes. REJECTED/DISABLED challenges are consumed; UNKNOWN is not automatically retried and remains verifiable if the handset received the code.
+- Successful phone verification and encrypted phone-registry insertion occur in one database transaction. A maximum of five verified phone numbers per Joomla account is enforced; the first verified number becomes primary.
 - Initial MySQL schema for verified phone registry, OTP challenges, persistent rate limits, audit events and the component-owned SMS crypto secret.
 - Joomla database-backed `PhoneCryptoFactory`: initializes one 32-byte master secret during component installation and never overwrites an existing key.
-- Joomla component manifest, installer lifecycle and DI service provider for `PhoneCrypto`.
+- Joomla component manifest, installer lifecycle and DI service provider for crypto, OTP challenge, Huawei transport and phone verification services. Version 0.3.0 adds a schema migration for challenge dispatch state.
 - Administrator dashboard for PHP/OpenSSL/proc_open, Huawei helper presence/permissions, SMS database tables, crypto-key metadata and a read-only phone registry. It never displays the secret or sends a test SMS.
 - Architecture, database, security and implementation roadmap documentation.
 - PHP syntax/test workflow for GitHub Actions.
 
-This is still a development repository: the Joomla manifest and crypto installer/DI wiring are now present, but the administrator interface, login integration, full package assembly and production-ready MFA plugin are not complete. Do not install it on a production site.
+This is still a development repository. The public user-facing phone verification form, settings UI, MFA plugin, standalone SMS login and production acceptance tests are not complete. Do not enable this on a production site.
 
 ## Core goals
 
