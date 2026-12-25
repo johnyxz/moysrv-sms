@@ -44,12 +44,14 @@ jobs:
                   files = root.find('files')
                   services = next((node for node in files.findall('folder') if (node.text or '').strip() == 'services'), None)
                   assert services is not None and services.attrib.get('plugin') == 'moysrvphones', 'services folder must declare plugin="moysrvphones"'
+                  assert root.findtext('scriptfile') == 'script.php', 'plugin installer script must be declared'
               print('XML OK:', path)
           PY
       - name: Profile plugin and registry syntax checks
         run: |
           php -l plugins/user/moysrvphones/src/Extension/Moysrvphones.php
-          php -l plugins/user/moysrvphones/src/Field/moysrvphones.php
+          php -l plugins/user/moysrvphones/src/Field/MoysrvphonesField.php
+          php -l plugins/user/moysrvphones/script.php
           php -l src/Security/PhoneRegistryService.php
       - name: Unit tests
         run: php tests/run.php
@@ -67,18 +69,18 @@ jobs:
               com_moysrv_sms.xml script.php services src sql tmpl site
           )
 
-          cp plugins/user/moysrvphones/moysrvphones.xml "${build}/plugin/"
+          cp plugins/user/moysrvphones/moysrvphones.xml plugins/user/moysrvphones/script.php "${build}/plugin/"
           cp -a plugins/user/moysrvphones/services plugins/user/moysrvphones/src "${build}/plugin/"
           (
             cd "${build}/plugin"
             zip -qr "${build}/package/packages/plg_user_moysrvphones.zip" \
-              moysrvphones.xml services src
+              moysrvphones.xml script.php services src
           )
 
           cp pkg_moysrv_sms.xml "${build}/package/"
           (
             cd "${build}/package"
-            zip -qr "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.2.zip" pkg_moysrv_sms.xml packages
+            zip -qr "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.3.zip" pkg_moysrv_sms.xml packages
           )
           unzip -l "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.2.zip"
           unzip -p "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.2.zip" packages/com_moysrv_sms.zip > "${RUNNER_TEMP}/component.zip"
@@ -87,7 +89,7 @@ jobs:
           unzip -t "${RUNNER_TEMP}/plugin.zip"
       - uses: actions/upload-artifact@v4
         with:
-          name: pkg_moysrv_sms-0.5.2
+          name: pkg_moysrv_sms-0.5.3
           path: pkg_moysrv_sms-0.5.2.zip
           if-no-files-found: error
           retention-days: 14
