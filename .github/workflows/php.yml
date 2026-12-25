@@ -33,7 +33,7 @@ jobs:
       - name: PHP syntax checks
         run: |
           set -euo pipefail
-          find src services tests tmpl -type f -name '*.php' -print0 | xargs -0 -n1 php -l
+          find src services tests tmpl site/src site/tmpl -type f -name '*.php' -print0 | xargs -0 -n1 php -l
           php -l script.php
       - name: Joomla manifest XML check
         run: python3 -c "import xml.etree.ElementTree as ET; ET.parse('com_moysrv_sms.xml')"
@@ -45,16 +45,16 @@ jobs:
           package_dir="${RUNNER_TEMP}/moysrv-sms-package"
           mkdir -p "${package_dir}"
           cp com_moysrv_sms.xml script.php "${package_dir}/"
-          cp -a services src sql tmpl "${package_dir}/"
+          cp -a services src sql tmpl site "${package_dir}/"
           (
             cd "${package_dir}"
-            zip -qr "${GITHUB_WORKSPACE}/com_moysrv_sms-0.3.0.zip" \
-              com_moysrv_sms.xml script.php services src sql tmpl
+            zip -qr "${GITHUB_WORKSPACE}/com_moysrv_sms-0.4.0.zip" \
+              com_moysrv_sms.xml script.php services src sql tmpl site
           )
           unzip -l "${GITHUB_WORKSPACE}/com_moysrv_sms-0.3.0.zip"
       - uses: actions/upload-artifact@v4
         with:
-          name: com_moysrv_sms-0.3.0
-          path: com_moysrv_sms-0.3.0.zip
+          name: com_moysrv_sms-0.4.0
+          path: com_moysrv_sms-0.4.0.zip
           if-no-files-found: error
           retention-days: 14

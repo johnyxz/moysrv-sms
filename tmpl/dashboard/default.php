@@ -32,7 +32,7 @@ $state = static fn (bool $ok): string => $ok ? 'OK' : 'Проблема';
  </div>
  <div class="card mt-4"><div class="card-header"><strong>Реестр телефонов</strong></div><div class="card-body">
  <?php if ($this->phones['error'] !== null) : ?><div class="alert alert-warning"><?= htmlspecialchars($this->phones['error'], ENT_QUOTES, 'UTF-8'); ?></div>
- <?php elseif (!$this->phones['rows']) : ?><p class="text-muted mb-0">Номеров пока нет. Добавление и подтверждение через OTP будут доступны после реализации пользовательского сценария.</p>
+ <?php elseif (!$this->phones['rows']) : ?><p class="text-muted mb-0">Номеров пока нет. Пользователь может добавить и подтвердить свой номер через форму MOYSRV SMS на сайте Joomla.</p>
  <?php else : ?><div class="table-responsive"><table class="table table-striped align-middle">
   <thead><tr><th>ID</th><th>Joomla user ID</th><th>Телефон</th><th>Статус</th><th>Основной</th><th>Добавлен</th></tr></thead><tbody>
   <?php foreach ($this->phones['rows'] as $phone) : ?><tr>
@@ -41,7 +41,7 @@ $state = static fn (bool $ok): string => $ok ? 'OK' : 'Проблема';
    <td><?= (int) $phone['is_primary'] === 1 ? 'Да' : 'Нет'; ?></td><td><?= htmlspecialchars((string) $phone['created_at'], ENT_QUOTES, 'UTF-8'); ?></td>
   </tr><?php endforeach; ?>
   </tbody></table></div>
-  <p class="text-muted mb-0">Реестр пока только для просмотра. Администратор не может вручную пометить номер подтверждённым — это возможно только после успешной проверки OTP.</p><?php endif; ?>
+  <p class="text-muted mb-0">Реестр доступен администратору только для просмотра. Пользователи добавляют номера через форму на сайте; вручную пометить номер подтверждённым нельзя.</p><?php endif; ?>
  </div></div>
- <div class="alert alert-secondary mt-3">Никакие SMS не отправляются, настройки входа Joomla не меняются.</div>
+ <div class="alert alert-secondary mt-3">Эта административная панель не отправляет SMS. Обычный вход Joomla по паролю не меняется.</div>
 </div>
