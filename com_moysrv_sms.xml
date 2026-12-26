@@ -5,7 +5,7 @@
   <author>MOYSRV</author>
   <creationDate>2026-12</creationDate>
   <license>GPL-2.0-or-later</license>
-  <version>0.5.1</version>
+  <version>0.5.8</version>
   <description>MOYSRV SMS integration for Joomla and Huawei HiLink.</description>
   <namespace path="src">MOYSRV\Sms</namespace>
   <scriptfile>script.php</scriptfile>
