@@ -1,6 +1,6 @@
 # MOYSRV SMS
 
-**Status: WIP — active development. Version 0.5.9 updates the SMS verification message wording. The Joomla package containing the SMS component and a user plugin that embeds phone verification into the standard existing-user profile form. Normal Joomla password login is unchanged; SMS login and password MFA are not enabled.**
+**Status: WIP — active development. Version 0.5.9 updates the phone-verification SMS wording. The Joomla package contains the SMS component and a user plugin that embeds phone verification into the standard existing-user profile form. Normal Joomla password login is unchanged; SMS login and password MFA are not enabled.**
 
 Open-source Joomla SMS integration using a locally controlled Huawei HiLink modem instead of a commercial SMS gateway API.
 
