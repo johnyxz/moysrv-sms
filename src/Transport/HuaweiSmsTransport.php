@@ -247,7 +247,7 @@ final class HuaweiSmsTransport
             'exit_code' => $closeCode,
             'stdout_bytes' => strlen($stdout),
             'stderr_bytes' => strlen($stderr),
-            'stdout_has_huawei_ok' => str_contains($stdout, '<response>OK</response>'),
+            'stdout_has_huawei_ok' => str_contains($stdout, 'Huawei принял SMS'),
             'stdout_has_helper_acceptance' => str_contains($stdout, 'Huawei принял SMS'),
             'retryable_113004' => $retryable,
         ];
