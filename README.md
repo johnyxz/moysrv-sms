@@ -1,6 +1,6 @@
 # MOYSRV SMS
 
-**Status: WIP — active development. Version 0.5.0 adds a Joomla package containing the SMS component and a user plugin that embeds phone verification into the standard existing-user profile form. Normal Joomla password login is unchanged; SMS login and password MFA are not enabled.**
+**Status: WIP — active development. Version 0.5.9 updates the SMS verification message wording. The Joomla package containing the SMS component and a user plugin that embeds phone verification into the standard existing-user profile form. Normal Joomla password login is unchanged; SMS login and password MFA are not enabled.**
 
 Open-source Joomla SMS integration using a locally controlled Huawei HiLink modem instead of a commercial SMS gateway API.
 
@@ -54,3 +54,8 @@ php tests/run.php
 ## License and attribution
 
 GPL-2.0-or-later. The intended upstream starting point is kwtSMS for Joomla by kwtSMS / BoxLink Center. Original copyright and license notices must be retained in any files actually derived from upstream. MOYSRV-authored code is marked separately. See [NOTICE.md](NOTICE.md).
+
+
+## SMS message wording observation
+
+During testing with the MOYSRV Huawei HiLink setup and the test recipient, messages containing the phrase "Код подтверждения MOYSRV" were accepted by the modem but were not observed as delivered. Messages beginning with "Проверочный код MOYSRV" were delivered in the same test context. This is a limited operational observation, not proof of a specific carrier filtering rule or a universal delivery guarantee. The wording change does not alter OTP generation, validation, the five-minute expiry, rate limits, cryptography, or Huawei transport behavior.

@@ -41,10 +41,10 @@ jobs:
           component = ET.parse('com_moysrv_sms.xml').getroot()
           package = ET.parse('pkg_moysrv_sms.xml').getroot()
           plugin = ET.parse('plugins/user/moysrvphones/moysrvphones.xml').getroot()
-          assert component.findtext('version') == '0.5.8', 'component manifest version must be 0.5.8'
-          assert package.findtext('version') == '0.5.8', 'package manifest version must be 0.5.8'
+          assert component.findtext('version') == '0.5.9', 'component manifest version must be 0.5.9'
+          assert package.findtext('version') == '0.5.9', 'package manifest version must be 0.5.9'
           component_entry = next(node for node in package.findall('./files/file') if node.attrib.get('type') == 'component')
-          assert component_entry.attrib.get('version') == '0.5.8', 'package component version must be 0.5.8'
+          assert component_entry.attrib.get('version') == '0.5.9', 'package component version must be 0.5.9'
           assert plugin.findtext('version') == '1.0.6', 'unexpected user plugin version'
           for path in ('com_moysrv_sms.xml', 'plugins/user/moysrvphones/moysrvphones.xml', 'pkg_moysrv_sms.xml'):
               root = ET.parse(path).getroot()
@@ -117,16 +117,16 @@ jobs:
           cp pkg_moysrv_sms.xml "${build}/package/"
           (
             cd "${build}/package"
-            zip -qr "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.8.zip" pkg_moysrv_sms.xml packages
+            zip -qr "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.9.zip" pkg_moysrv_sms.xml packages
           )
-          unzip -l "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.8.zip"
-          unzip -p "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.8.zip" packages/com_moysrv_sms.zip > "${RUNNER_TEMP}/component.zip"
+          unzip -l "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.9.zip"
+          unzip -p "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.9.zip" packages/com_moysrv_sms.zip > "${RUNNER_TEMP}/component.zip"
           unzip -t "${RUNNER_TEMP}/component.zip"
-          unzip -p "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.8.zip" packages/plg_user_moysrvphones.zip > "${RUNNER_TEMP}/plugin.zip"
+          unzip -p "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.9.zip" packages/plg_user_moysrvphones.zip > "${RUNNER_TEMP}/plugin.zip"
           unzip -t "${RUNNER_TEMP}/plugin.zip"
       - uses: actions/upload-artifact@v4
         with:
-          name: pkg_moysrv_sms-0.5.8
-          path: pkg_moysrv_sms-0.5.8.zip
+          name: pkg_moysrv_sms-0.5.9
+          path: pkg_moysrv_sms-0.5.9.zip
           if-no-files-found: error
           retention-days: 14

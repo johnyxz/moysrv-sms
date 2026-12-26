@@ -37,7 +37,7 @@ final class PhoneVerificationService
 
         $challengeId = (string) $issued['challenge_id'];
         $code = (string) $issued['code'];
-        $message = 'Код подтверждения MOYSRV: ' . $code . '. Срок действия — 5 минут. Никому не сообщайте этот код.';
+        $message = 'Проверочный код MOYSRV: ' . $code . '. Срок действия — 5 минут. Не сообщайте его другим лицам.';
 
         try {
             $result = $this->transport->send($phone, $message, $this->enabled, $this->testMode);
