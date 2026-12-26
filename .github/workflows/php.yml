@@ -38,6 +38,14 @@ jobs:
         run: |
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
+          component = ET.parse('com_moysrv_sms.xml').getroot()
+          package = ET.parse('pkg_moysrv_sms.xml').getroot()
+          plugin = ET.parse('plugins/user/moysrvphones/moysrvphones.xml').getroot()
+          assert component.findtext('version') == '0.5.8', 'component manifest version must be 0.5.8'
+          assert package.findtext('version') == '0.5.8', 'package manifest version must be 0.5.8'
+          component_entry = next(node for node in package.findall('./files/file') if node.attrib.get('type') == 'component')
+          assert component_entry.attrib.get('version') == '0.5.8', 'package component version must be 0.5.8'
+          assert plugin.findtext('version') == '1.0.6', 'unexpected user plugin version'
           for path in ('com_moysrv_sms.xml', 'plugins/user/moysrvphones/moysrvphones.xml', 'pkg_moysrv_sms.xml'):
               root = ET.parse(path).getroot()
               if path.endswith('moysrvphones.xml'):
@@ -72,7 +80,7 @@ jobs:
           assert "Profile SMS AJAX entered" in plugin
           assert "Profile SMS request completed" in plugin
           assert "stdout_bytes" in Path('src/Transport/HuaweiSmsTransport.php').read_text()
-          assert "stdout_has_huawei_ok" in Path('src/Transport/HuaweiSmsTransport.php').read_text()
+          assert "stdout_has_huawei_ok' => str_contains($stdout, 'Huawei принял SMS')" in Path('src/Transport/HuaweiSmsTransport.php').read_text()
           assert "stdout_has_helper_acceptance" in Path('src/Transport/HuaweiSmsTransport.php').read_text()
           transport = Path('src/Transport/HuaweiSmsTransport.php').read_text()
           assert "flock($lock, LOCK_EX | LOCK_NB)" in transport
@@ -109,16 +117,16 @@ jobs:
           cp pkg_moysrv_sms.xml "${build}/package/"
           (
             cd "${build}/package"
-            zip -qr "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.7.zip" pkg_moysrv_sms.xml packages
+            zip -qr "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.8.zip" pkg_moysrv_sms.xml packages
           )
-          unzip -l "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.7.zip"
-          unzip -p "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.7.zip" packages/com_moysrv_sms.zip > "${RUNNER_TEMP}/component.zip"
+          unzip -l "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.8.zip"
+          unzip -p "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.8.zip" packages/com_moysrv_sms.zip > "${RUNNER_TEMP}/component.zip"
           unzip -t "${RUNNER_TEMP}/component.zip"
-          unzip -p "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.7.zip" packages/plg_user_moysrvphones.zip > "${RUNNER_TEMP}/plugin.zip"
+          unzip -p "${GITHUB_WORKSPACE}/pkg_moysrv_sms-0.5.8.zip" packages/plg_user_moysrvphones.zip > "${RUNNER_TEMP}/plugin.zip"
           unzip -t "${RUNNER_TEMP}/plugin.zip"
       - uses: actions/upload-artifact@v4
         with:
-          name: pkg_moysrv_sms-0.5.7
-          path: pkg_moysrv_sms-0.5.7.zip
+          name: pkg_moysrv_sms-0.5.8
+          path: pkg_moysrv_sms-0.5.8.zip
           if-no-files-found: error
           retention-days: 14
