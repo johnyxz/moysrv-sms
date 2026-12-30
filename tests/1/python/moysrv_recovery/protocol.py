@@ -28,7 +28,7 @@ def _format_datetime(value: datetime) -> str:
     if value.microsecond:
         fraction = f"{value.microsecond:06d}".rstrip("0")
         base += "." + fraction
-    return base + "+00:00"
+    return base + "Z"
 
 
 def _parse_datetime(value: str) -> datetime:
