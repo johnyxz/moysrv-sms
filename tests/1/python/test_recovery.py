@@ -55,7 +55,7 @@ class ProtocolTests(unittest.TestCase):
         phone = VerifiedPhoneResponse(link_id, "+4915112345678",
                                       datetime(2026, 12, 30, 9, 10, 11, tzinfo=timezone.utc))
         wire = phone.to_dict()
-        self.assertTrue(wire["verified_at"].endswith("+00:00"))
+        self.assertTrue(wire["verified_at"].endswith("Z"))
         self.assertEqual(VerifiedPhoneResponse.from_dict(wire), phone)
 
 
