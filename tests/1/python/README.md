@@ -83,3 +83,9 @@ replays. The Python signer now rejects non-ASCII methods before uppercasing,
 matching the PHP/Rust ASCII behavior. Its deterministic signature vector is
 covered by the Python test suite. Final byte-for-byte server verification still
 requires running that vector through the deployed PHP service source.
+
+
+The production `JoomlaHmacConfig.load()` path additionally requires a regular
+root-owned config file with no world permissions and no group write/execute;
+`root:dedicated-service-group 0640` is suitable. `from_file()` remains a
+parser/testing entry point and does not replace the production permission check.
