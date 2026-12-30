@@ -1,0 +1,24 @@
+{
+  "account_link_lookup_request": {
+    "identity": {
+      "issuer": "https://auth.moysrv.ru/",
+      "subject": "matrix-user-subject"
+    }
+  },
+  "account_link_response": {
+    "link_id": "018f47a2-7b3c-7def-8abc-1234567890ab",
+    "identity": {
+      "issuer": "https://auth.moysrv.ru/",
+      "subject": "matrix-user-subject"
+    },
+    "status": "ACTIVE"
+  },
+  "verified_phone_request": {
+    "link_id": "018f47a2-7b3c-7def-8abc-1234567890ab"
+  },
+  "verified_phone_response": {
+    "link_id": "018f47a2-7b3c-7def-8abc-1234567890ab",
+    "phone_e164": "+4915112345678",
+    "verified_at": "2026-12-30T09:10:11.123+00:00"
+  }
+}
