@@ -327,6 +327,48 @@ class CoordinatorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(policy.called[0:2], ("moysrv", "@u:moysrv.ru"))
         self.assertEqual(provisioner.called[0:2], ("moysrv", "@u:moysrv.ru"))
 
+
+    async def test_policy_rejection_stops_before_provisioning(self):
+        now = datetime.now(timezone.utc)
+        grant = RecoveryGrant("01ARZ3NDEKTSV4RRFFQ69G5FAV", "moysrv", "@u:moysrv.ru",
+                              b"x" * 32, None, None, None, now,
+                              now + timedelta(minutes=5), now)
+        class Store:
+            async def consume(self, token_hash):
+                return grant
+        class Policy:
+            async def check(self, *args):
+                raise RecoveryError("policy_denied", "Recovery is not allowed")
+        class Provisioner:
+            called = False
+            async def provision(self, *args):
+                self.called = True
+        provisioner = Provisioner()
+        with self.assertRaises(RecoveryError) as err:
+            await RecoveryCoordinator(Store(), Policy(), provisioner).execute(
+                "one-time-secret", RecoveryRequester())
+        self.assertEqual(err.exception.code, "policy_denied")
+        self.assertFalse(provisioner.called)
+
+    async def test_provisioning_failure_is_propagated(self):
+        now = datetime.now(timezone.utc)
+        grant = RecoveryGrant("01ARZ3NDEKTSV4RRFFQ69G5FAV", "moysrv", "@u:moysrv.ru",
+                              b"x" * 32, None, None, None, now,
+                              now + timedelta(minutes=5), now)
+        class Store:
+            async def consume(self, token_hash):
+                return grant
+        class Policy:
+            async def check(self, *args):
+                pass
+        class Provisioner:
+            async def provision(self, *args):
+                raise RecoveryError("mas_unavailable", "MAS is unavailable")
+        with self.assertRaises(RecoveryError) as err:
+            await RecoveryCoordinator(Store(), Policy(), Provisioner()).execute(
+                "one-time-secret", RecoveryRequester())
+        self.assertEqual(err.exception.code, "mas_unavailable")
+
     async def test_coordinator_rejects_empty_token_before_store(self):
         class Store:
             called = False
