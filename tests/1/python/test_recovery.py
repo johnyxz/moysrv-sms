@@ -386,7 +386,7 @@ class SharedCoreScenarioTests(unittest.TestCase):
         fixture_path = Path(__file__).parents[1] / "fixtures" / "core-scenarios-v1.json"
         fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
         base = datetime.fromisoformat(fixture["base_time"].replace("Z", "+00:00"))
-        subject = AbuseSubject(AbuseSubjectKind.PHONE, SubjectFingerprint(1, b"\\x5a" * 32))
+        subject = AbuseSubject(AbuseSubjectKind.PHONE, SubjectFingerprint(1, bytes([0x5a]) * 32))
         for scenario in fixture["abuse_scenarios"]:
             created = base + timedelta(seconds=scenario["created_after_seconds"])
             expires = base + timedelta(seconds=scenario["expires_after_seconds"])
