@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import os
+import stat
 from pathlib import Path
 import re
 import time
@@ -43,13 +44,37 @@ class JoomlaHmacConfig:
 
     @classmethod
     def load(cls):
-        return cls.from_file(os.environ.get("MOYSRV_JOOMLA_HMAC_CONFIG", DEFAULT_CONFIG))
+        return cls.from_file(
+            os.environ.get("MOYSRV_JOOMLA_HMAC_CONFIG", DEFAULT_CONFIG),
+            require_secure=True,
+        )
 
     @classmethod
-    def from_file(cls, path):
+    def from_file(cls, path, *, require_secure=False):
         try:
-            contents = Path(path).read_text(encoding="utf-8")
-        except OSError as exc:
+            if require_secure:
+                flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+                fd = os.open(os.fspath(path), flags)
+                try:
+                    info = os.fstat(fd)
+                    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0:
+                        raise JoomlaHmacError("HMAC config must be a regular root-owned file")
+                    if info.st_mode & 0o027:
+                        raise JoomlaHmacError("HMAC config must be root:group 0640 or stricter")
+                    chunks = []
+                    while True:
+                        chunk = os.read(fd, 65536)
+                        if not chunk:
+                            break
+                        chunks.append(chunk)
+                    contents = b"".join(chunks).decode("utf-8")
+                finally:
+                    os.close(fd)
+            else:
+                contents = Path(path).read_text(encoding="utf-8")
+        except JoomlaHmacError:
+            raise
+        except (OSError, UnicodeDecodeError) as exc:
             raise JoomlaHmacError(f"configuration I/O error: {exc}") from exc
         values = {}
         for raw_line in contents.splitlines():
