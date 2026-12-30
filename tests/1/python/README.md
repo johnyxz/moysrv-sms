@@ -53,3 +53,21 @@ keys while their locks/events remain relevant. The keyring uses HMAC-SHA256
 with a minimum 32-byte server secret; raw identifiers are not persisted. The legacy `RecoveryCoordinator` remains for compatibility
 with the original grant-only protocol. The resume method must be exposed only through a trusted internal worker/queue;
 operation IDs must not be accepted as unauthenticated public retry credentials.
+
+
+Runtime configuration helpers are available in `moysrv_recovery.configuration`:
+- `parse_abuse_limits()` accepts an explicit JSON array of rules. Each rule
+  names an action, subject kind, maximum attempts and whole-second rolling
+  window. An empty array means no rolling thresholds; there are no implicit
+  defaults. Duplicate action/subject pairs and unknown fields are rejected.
+- `load_abuse_limits(path)` reads that non-secret configuration.
+- `parse_fingerprint_keyring()` parses versioned HMAC key material, while
+  `load_fingerprint_keyring(path)` reads it only from a regular, root-owned,
+  non-group/world-writable file without following symlinks. The key file format
+  is JSON: `{"active_version":2,"keys":{"1":"<64+ hex chars>","2":"<64+ hex chars>"}}`.
+  Keep prior key versions until every event and lock that references them has
+  expired or been deliberately retired. The service account needs read access;
+  a root-owned 0640 file with a dedicated service group is suitable.
+- Do not commit real keys or put them in environment variables, logs, or
+  application source. Generate and install production keys separately during
+  deployment; this repository contains no secret material.
