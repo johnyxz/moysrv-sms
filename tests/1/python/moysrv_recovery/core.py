@@ -57,6 +57,7 @@ class RecoveryError(Exception):
 class RecoveryRequester:
     ip: Optional[ipaddress.IPv4Address | ipaddress.IPv6Address] = None
     user_agent: Optional[str] = None
+    abuse_subjects: tuple["AbuseSubject", ...] = ()
 
     def __post_init__(self):
         if self.ip is not None and not isinstance(
@@ -474,6 +475,106 @@ class RecoveryCoordinator:
         return RecoveryReceipt(grant.id, grant.identity_provider, grant.subject_id)
 
 
+class PersistentRecoveryCoordinator:
+    """Execute recovery through the atomic grant/operation workflow store.
+
+    The caller must provide keyed AbuseSubject fingerprints in RecoveryRequester.
+    This coordinator never derives persistent fingerprints from raw identifiers.
+    """
+
+    def __init__(
+        self,
+        store: RecoveryWorkflowStore,
+        abuse_policy: AbusePolicy,
+        policy: RecoveryPolicy,
+        provisioner: RecoveryProvisioner,
+        lease_duration: timedelta = timedelta(minutes=2),
+    ):
+        if lease_duration <= timedelta(0):
+            raise ValueError("lease_duration must be positive")
+        self._store = store
+        self._abuse_policy = abuse_policy
+        self._policy = policy
+        self._provisioner = provisioner
+        self._lease_duration = lease_duration
+
+    async def execute(
+        self, bearer_token: str, requester: RecoveryRequester
+    ) -> RecoveryReceipt:
+        if not bearer_token:
+            raise RecoveryError("invalid_token", "Recovery token is empty")
+        if not requester.abuse_subjects:
+            raise RecoveryError(
+                "abuse_fingerprints_required",
+                "Keyed IP, phone or account fingerprints are required",
+            )
+
+        token_hash = sha256(bearer_token.encode("utf-8")).digest()
+        subjects = requester.abuse_subjects
+
+        request_evaluation = await self._abuse_policy.evaluate(
+            AbuseObservation(AbuseAction.RECOVERY_REQUEST, subjects, utc_now())
+        )
+        self._enforce_abuse_evaluation(request_evaluation)
+
+        claimed = await self._store.claim(token_hash)
+        if claimed is None:
+            raise RecoveryError(
+                "invalid_or_consumed_grant",
+                "Recovery grant is invalid, expired or already consumed",
+            )
+        grant, operation = claimed
+        if not grant.is_consumed_valid_at(utc_now()):
+            raise RecoveryError("invalid_grant_state", "Consumed grant has an invalid state")
+
+        attempt = await self._store.begin_provisioning(
+            operation.id, self._lease_duration
+        )
+        claim_evaluation = await self._abuse_policy.evaluate(
+            AbuseObservation(AbuseAction.GRANT_CLAIM, subjects, utc_now())
+        )
+        try:
+            self._enforce_abuse_evaluation(claim_evaluation)
+            await self._policy.check(
+                grant.identity_provider, grant.subject_id, requester
+            )
+        except RecoveryError as exc:
+            await self._store.mark_failed(operation.id, attempt, exc.code)
+            raise
+        except Exception:
+            await self._store.mark_failed(operation.id, attempt, "policy_error")
+            raise
+
+        try:
+            await self._provisioner.provision(
+                grant.identity_provider, grant.subject_id, requester
+            )
+        except Exception as exc:
+            error_code = (
+                exc.code if isinstance(exc, RecoveryError) else "provisioning_error"
+            )
+            # Leave a durable retryable operation; a later worker must acquire
+            # a fresh lease and use the persisted operation ID/attempt fencing.
+            await self._store.mark_retryable(operation.id, attempt, error_code)
+            raise
+
+        await self._store.mark_completed(operation.id, attempt)
+        return RecoveryReceipt(grant.id, grant.identity_provider, grant.subject_id)
+
+    @staticmethod
+    def _enforce_abuse_evaluation(evaluation: AbuseEvaluation) -> None:
+        if evaluation.decision is AbuseDecision.DENY:
+            raise RecoveryError(
+                "abuse_denied",
+                ",".join(evaluation.reason_codes) or "Recovery blocked by abuse policy",
+            )
+        if evaluation.decision is AbuseDecision.REQUIRE_ADDITIONAL_VERIFICATION:
+            raise RecoveryError(
+                "additional_verification_required",
+                ",".join(evaluation.reason_codes) or "Additional verification required",
+            )
+
+
 __all__ = [
     "RecoveryError", "RecoveryRequester", "RecoveryReceipt", "RecoveryGrant",
     "RecoveryOperationStatus", "OperationTransitionError", "RecoveryOperation",
@@ -481,5 +582,5 @@ __all__ = [
     "SubjectFingerprint", "AbuseSubject", "AbuseLimit", "AbuseLock",
     "AbuseObservation", "ExceededAbuseLimit", "AbuseEvaluation",
     "AbusePolicyError", "AbusePolicy", "RecoveryGrantStore", "RecoveryWorkflowStore", "RecoveryPolicy",
-    "RecoveryProvisioner", "RecoveryCoordinator", "new_ulid",
+    "RecoveryProvisioner", "RecoveryCoordinator", "PersistentRecoveryCoordinator", "new_ulid",
 ]
