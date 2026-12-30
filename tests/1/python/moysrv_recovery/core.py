@@ -1,0 +1,434 @@
+"""MOYSRV Recovery domain core. No database or external-system dependencies."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from enum import Enum
+from hashlib import sha256
+import ipaddress
+import secrets
+import string
+from typing import Optional, Protocol, Sequence
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _aware(value: datetime) -> datetime:
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("datetime must be timezone-aware")
+    return value.astimezone(timezone.utc)
+
+
+_CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+
+def new_ulid(now: Optional[datetime] = None) -> str:
+    """Generate a canonical 26-character ULID (48-bit ms timestamp + 80-bit randomness)."""
+    stamp = int(_aware(now or utc_now()).timestamp() * 1000)
+    if not 0 <= stamp < 2**48:
+        raise ValueError("ULID timestamp out of range")
+    value = (stamp << 80) | secrets.randbits(80)
+    chars = []
+    for _ in range(26):
+        chars.append(_CROCKFORD[value & 31])
+        value >>= 5
+    return "".join(reversed(chars))
+
+
+class RecoveryError(Exception):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+@dataclass(frozen=True)
+class RecoveryRequester:
+    ip: Optional[ipaddress.IPv4Address | ipaddress.IPv6Address] = None
+    user_agent: Optional[str] = None
+
+    def __post_init__(self):
+        if self.ip is not None and not isinstance(
+            self.ip, (ipaddress.IPv4Address, ipaddress.IPv6Address)
+        ):
+            object.__setattr__(self, "ip", ipaddress.ip_address(self.ip))
+
+
+@dataclass(frozen=True)
+class RecoveryReceipt:
+    grant_id: str
+    identity_provider: str
+    subject_id: str
+
+
+@dataclass
+class RecoveryGrant:
+    id: str
+    identity_provider: str
+    subject_id: str
+    token_hash: bytes
+    requester_ip: Optional[ipaddress.IPv4Address | ipaddress.IPv6Address]
+    user_agent: Optional[str]
+    human_name: Optional[str]
+    created_at: datetime
+    expires_at: datetime
+    consumed_at: Optional[datetime] = None
+
+    def __post_init__(self):
+        self.created_at = _aware(self.created_at)
+        self.expires_at = _aware(self.expires_at)
+        if self.consumed_at is not None:
+            self.consumed_at = _aware(self.consumed_at)
+        if len(self.token_hash) != 32:
+            raise ValueError("token_hash must contain exactly 32 bytes")
+        if self.requester_ip is not None and not isinstance(
+            self.requester_ip, (ipaddress.IPv4Address, ipaddress.IPv6Address)
+        ):
+            self.requester_ip = ipaddress.ip_address(self.requester_ip)
+
+    def is_valid_at(self, now: datetime) -> bool:
+        now = _aware(now)
+        return self.consumed_at is None and self.expires_at > now and self.expires_at > self.created_at
+
+    def is_consumed_valid_at(self, now: datetime) -> bool:
+        now = _aware(now)
+        return self.consumed_at is not None and self.expires_at > now and self.expires_at > self.created_at
+
+
+class RecoveryOperationStatus(str, Enum):
+    CLAIMED = "Claimed"
+    PROVISIONING = "Provisioning"
+    RETRYABLE = "Retryable"
+    COMPLETED = "Completed"
+    FAILED = "Failed"
+    EXPIRED = "Expired"
+
+
+class OperationTransitionError(ValueError):
+    INVALID_TRANSITION = "InvalidTransition"
+    EXPIRED = "Expired"
+    NOT_EXPIRED = "NotExpired"
+    INVALID_EXPIRY = "InvalidExpiry"
+    INVALID_LEASE_DURATION = "InvalidLeaseDuration"
+    LEASE_ACTIVE = "LeaseActive"
+    LEASE_EXPIRED = "LeaseExpired"
+    STALE_ATTEMPT = "StaleAttempt"
+    ATTEMPT_LIMIT_REACHED = "AttemptLimitReached"
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+@dataclass
+class RecoveryOperation:
+    id: str
+    grant_id: str
+    status: RecoveryOperationStatus
+    attempt_count: int
+    created_at: datetime
+    updated_at: datetime
+    expires_at: datetime
+    lease_until: Optional[datetime] = None
+    last_error_code: Optional[str] = None
+
+    @classmethod
+    def new(cls, grant_id: str, now: datetime, expires_at: datetime) -> "RecoveryOperation":
+        now, expires_at = _aware(now), _aware(expires_at)
+        if expires_at <= now:
+            raise OperationTransitionError(OperationTransitionError.INVALID_EXPIRY)
+        return cls(new_ulid(now), grant_id, RecoveryOperationStatus.CLAIMED, 0,
+                   now, now, expires_at)
+
+    def begin_provisioning(self, now: datetime, lease_duration: timedelta) -> int:
+        now = _aware(now)
+        self._expire_if_due(now)
+        if lease_duration <= timedelta(0):
+            raise OperationTransitionError(OperationTransitionError.INVALID_LEASE_DURATION)
+
+        if self.status in (RecoveryOperationStatus.CLAIMED, RecoveryOperationStatus.RETRYABLE):
+            pass
+        elif self.status is RecoveryOperationStatus.PROVISIONING:
+            if self.lease_until is None:
+                raise OperationTransitionError(OperationTransitionError.INVALID_TRANSITION)
+            if now < self.lease_until:
+                raise OperationTransitionError(OperationTransitionError.LEASE_ACTIVE)
+        else:
+            raise OperationTransitionError(OperationTransitionError.INVALID_TRANSITION)
+
+        if self.attempt_count >= 2**32 - 1:
+            raise OperationTransitionError(OperationTransitionError.ATTEMPT_LIMIT_REACHED)
+        next_attempt = self.attempt_count + 1
+        lease_until = now + lease_duration
+        if lease_until > self.expires_at:
+            raise OperationTransitionError(OperationTransitionError.INVALID_LEASE_DURATION)
+
+        self.attempt_count = next_attempt
+        self.status = RecoveryOperationStatus.PROVISIONING
+        self.updated_at = now
+        self.lease_until = lease_until
+        self.last_error_code = None
+        return next_attempt
+
+    def mark_retryable(self, now: datetime, attempt: int, error_code: str) -> None:
+        self._validate_active_attempt(now, attempt)
+        self.status = RecoveryOperationStatus.RETRYABLE
+        self.updated_at = _aware(now)
+        self.lease_until = None
+        self.last_error_code = error_code
+
+    def mark_failed(self, now: datetime, attempt: int, error_code: str) -> None:
+        self._validate_active_attempt(now, attempt)
+        self.status = RecoveryOperationStatus.FAILED
+        self.updated_at = _aware(now)
+        self.lease_until = None
+        self.last_error_code = error_code
+
+    def mark_completed(self, now: datetime, attempt: int) -> None:
+        self._validate_active_attempt(now, attempt)
+        self.status = RecoveryOperationStatus.COMPLETED
+        self.updated_at = _aware(now)
+        self.lease_until = None
+        self.last_error_code = None
+
+    def expire(self, now: datetime) -> None:
+        now = _aware(now)
+        if self.is_terminal():
+            raise OperationTransitionError(OperationTransitionError.INVALID_TRANSITION)
+        if now < self.expires_at:
+            raise OperationTransitionError(OperationTransitionError.NOT_EXPIRED)
+        self.status = RecoveryOperationStatus.EXPIRED
+        self.updated_at = now
+        self.lease_until = None
+
+    def is_terminal(self) -> bool:
+        return self.status in (RecoveryOperationStatus.COMPLETED,
+                               RecoveryOperationStatus.FAILED,
+                               RecoveryOperationStatus.EXPIRED)
+
+    def _validate_active_attempt(self, now: datetime, attempt: int) -> None:
+        now = _aware(now)
+        self._expire_if_due(now)
+        if self.status is not RecoveryOperationStatus.PROVISIONING:
+            raise OperationTransitionError(OperationTransitionError.INVALID_TRANSITION)
+        if attempt != self.attempt_count:
+            raise OperationTransitionError(OperationTransitionError.STALE_ATTEMPT)
+        if self.lease_until is None:
+            raise OperationTransitionError(OperationTransitionError.INVALID_TRANSITION)
+        if now >= self.lease_until:
+            raise OperationTransitionError(OperationTransitionError.LEASE_EXPIRED)
+
+    def _expire_if_due(self, now: datetime) -> None:
+        if _aware(now) >= self.expires_at:
+            self.status = RecoveryOperationStatus.EXPIRED
+            self.updated_at = _aware(now)
+            self.lease_until = None
+            raise OperationTransitionError(OperationTransitionError.EXPIRED)
+
+
+class AbuseSubjectKind(str, Enum):
+    IP = "Ip"
+    PHONE = "Phone"
+    ACCOUNT = "Account"
+
+
+class AbuseAction(str, Enum):
+    RECOVERY_REQUEST = "RecoveryRequest"
+    SMS_DISPATCH = "SmsDispatch"
+    GRANT_CLAIM = "GrantClaim"
+
+
+class AbuseDecision(str, Enum):
+    ALLOW = "Allow"
+    DENY = "Deny"
+    REQUIRE_ADDITIONAL_VERIFICATION = "RequireAdditionalVerification"
+
+
+class AbuseModelError(ValueError):
+    INVALID_FINGERPRINT_VERSION = "InvalidFingerprintVersion"
+    INVALID_ATTEMPT_LIMIT = "InvalidAttemptLimit"
+    INVALID_WINDOW = "InvalidWindow"
+    INVALID_REASON_CODE = "InvalidReasonCode"
+    INVALID_LOCK_EXPIRY = "InvalidLockExpiry"
+    LOCK_ALREADY_RELEASED = "LockAlreadyReleased"
+    INVALID_RELEASE_TIME = "InvalidReleaseTime"
+    LOCK_NOT_ACTIVE = "LockNotActive"
+    NO_SUBJECTS = "NoSubjects"
+    DUPLICATE_SUBJECTS = "DuplicateSubjects"
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class SubjectFingerprint:
+    key_version: int
+    digest: bytes
+
+    def __post_init__(self):
+        if not 1 <= self.key_version <= 65535:
+            raise AbuseModelError(AbuseModelError.INVALID_FINGERPRINT_VERSION)
+        if len(self.digest) != 32:
+            raise ValueError("fingerprint digest must contain exactly 32 bytes")
+
+
+@dataclass(frozen=True)
+class AbuseSubject:
+    kind: AbuseSubjectKind
+    fingerprint: SubjectFingerprint
+
+
+@dataclass(frozen=True)
+class AbuseLimit:
+    action: AbuseAction
+    subject_kind: AbuseSubjectKind
+    max_attempts: int
+    window: timedelta
+
+    def __post_init__(self):
+        if not 1 <= self.max_attempts <= 2**32 - 1:
+            raise AbuseModelError(AbuseModelError.INVALID_ATTEMPT_LIMIT)
+        if self.window <= timedelta(0):
+            raise AbuseModelError(AbuseModelError.INVALID_WINDOW)
+
+
+@dataclass
+class AbuseLock:
+    id: str
+    subject: AbuseSubject
+    reason_code: str
+    created_at: datetime
+    expires_at: Optional[datetime] = None
+    released_at: Optional[datetime] = None
+
+    def __post_init__(self):
+        self.created_at = _aware(self.created_at)
+        if self.expires_at is not None:
+            self.expires_at = _aware(self.expires_at)
+        if self.released_at is not None:
+            self.released_at = _aware(self.released_at)
+        if not self.reason_code.strip() or len(self.reason_code.encode("utf-8")) > 128:
+            raise AbuseModelError(AbuseModelError.INVALID_REASON_CODE)
+        if self.expires_at is not None and self.expires_at <= self.created_at:
+            raise AbuseModelError(AbuseModelError.INVALID_LOCK_EXPIRY)
+
+    def is_active_at(self, now: datetime) -> bool:
+        now = _aware(now)
+        return (self.created_at <= now and self.released_at is None and
+                (self.expires_at is None or now < self.expires_at))
+
+    def release(self, now: datetime) -> None:
+        now = _aware(now)
+        if self.released_at is not None:
+            raise AbuseModelError(AbuseModelError.LOCK_ALREADY_RELEASED)
+        if now < self.created_at:
+            raise AbuseModelError(AbuseModelError.INVALID_RELEASE_TIME)
+        if not self.is_active_at(now):
+            raise AbuseModelError(AbuseModelError.LOCK_NOT_ACTIVE)
+        self.released_at = now
+
+
+@dataclass(frozen=True)
+class AbuseObservation:
+    action: AbuseAction
+    subjects: tuple[AbuseSubject, ...]
+    observed_at: datetime
+
+    def __post_init__(self):
+        object.__setattr__(self, "observed_at", _aware(self.observed_at))
+        if not self.subjects:
+            raise AbuseModelError(AbuseModelError.NO_SUBJECTS)
+        if len(set(self.subjects)) != len(self.subjects):
+            raise AbuseModelError(AbuseModelError.DUPLICATE_SUBJECTS)
+
+
+@dataclass(frozen=True)
+class ExceededAbuseLimit:
+    action: AbuseAction
+    subject_kind: AbuseSubjectKind
+    max_attempts: int
+    window: timedelta
+
+
+@dataclass(frozen=True)
+class AbuseEvaluation:
+    decision: AbuseDecision
+    matched_lock_ids: tuple[str, ...] = ()
+    exceeded_limits: tuple[ExceededAbuseLimit, ...] = ()
+    reason_codes: tuple[str, ...] = ()
+
+    @classmethod
+    def allow(cls) -> "AbuseEvaluation":
+        return cls(AbuseDecision.ALLOW)
+
+    @classmethod
+    def deny(cls, reason_code: str) -> "AbuseEvaluation":
+        return cls(AbuseDecision.DENY, reason_codes=(reason_code,))
+
+    @classmethod
+    def require_additional_verification(cls, reason_code: str) -> "AbuseEvaluation":
+        return cls(AbuseDecision.REQUIRE_ADDITIONAL_VERIFICATION,
+                   reason_codes=(reason_code,))
+
+
+@dataclass(frozen=True)
+class AbusePolicyError(Exception):
+    code: str
+    message: str
+
+    def __str__(self):
+        return f"{self.code}: {self.message}"
+
+
+class AbusePolicy(Protocol):
+    async def evaluate(self, observation: AbuseObservation) -> AbuseEvaluation: ...
+
+
+class RecoveryGrantStore(Protocol):
+    async def consume(self, token_hash: bytes) -> Optional[RecoveryGrant]: ...
+
+
+class RecoveryPolicy(Protocol):
+    async def check(self, identity_provider: str, subject_id: str,
+                    requester: RecoveryRequester) -> None: ...
+
+
+class RecoveryProvisioner(Protocol):
+    async def provision(self, identity_provider: str, subject_id: str,
+                        requester: RecoveryRequester) -> None: ...
+
+
+class RecoveryCoordinator:
+    def __init__(self, store: RecoveryGrantStore, policy: RecoveryPolicy,
+                 provisioner: RecoveryProvisioner):
+        self._store = store
+        self._policy = policy
+        self._provisioner = provisioner
+
+    async def execute(self, bearer_token: str, requester: RecoveryRequester) -> RecoveryReceipt:
+        if not bearer_token:
+            raise RecoveryError("invalid_token", "Recovery token is empty")
+        token_hash = sha256(bearer_token.encode("utf-8")).digest()
+        grant = await self._store.consume(token_hash)
+        if grant is None:
+            raise RecoveryError("invalid_or_consumed_grant",
+                                "Recovery grant is invalid, expired or already consumed")
+        if not grant.is_consumed_valid_at(utc_now()):
+            raise RecoveryError("invalid_grant_state", "Consumed grant has an invalid state")
+        await self._policy.check(grant.identity_provider, grant.subject_id, requester)
+        await self._provisioner.provision(grant.identity_provider, grant.subject_id, requester)
+        return RecoveryReceipt(grant.id, grant.identity_provider, grant.subject_id)
+
+
+__all__ = [
+    "RecoveryError", "RecoveryRequester", "RecoveryReceipt", "RecoveryGrant",
+    "RecoveryOperationStatus", "OperationTransitionError", "RecoveryOperation",
+    "AbuseSubjectKind", "AbuseAction", "AbuseDecision", "AbuseModelError",
+    "SubjectFingerprint", "AbuseSubject", "AbuseLimit", "AbuseLock",
+    "AbuseObservation", "ExceededAbuseLimit", "AbuseEvaluation",
+    "AbusePolicyError", "AbusePolicy", "RecoveryGrantStore", "RecoveryPolicy",
+    "RecoveryProvisioner", "RecoveryCoordinator", "new_ulid",
+]
