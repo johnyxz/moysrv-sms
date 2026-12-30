@@ -21,6 +21,15 @@ class SignedHeaders:
     nonce: str
     signature: str
 
+    def as_http_headers(self) -> dict[str, str]:
+        """Return the exact header names consumed by Joomla RecoveryMachineAuth."""
+        return {
+            "X-MOYSRV-Key-Id": self.key_id,
+            "X-MOYSRV-Timestamp": self.timestamp,
+            "X-MOYSRV-Nonce": self.nonce,
+            "X-MOYSRV-Signature": self.signature,
+        }
+
 @dataclass(frozen=True)
 class JoomlaHmacConfig:
     key_id: str
