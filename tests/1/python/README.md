@@ -67,7 +67,19 @@ Runtime configuration helpers are available in `moysrv_recovery.configuration`:
   is JSON: `{"active_version":2,"keys":{"1":"<64+ hex chars>","2":"<64+ hex chars>"}}`.
   Keep prior key versions until every event and lock that references them has
   expired or been deliberately retired. The service account needs read access;
-  a root-owned 0640 file with a dedicated service group is suitable.
+  a root-owned 0640 file with a dedicated service group is suitable; world permissions must be zero.
 - Do not commit real keys or put them in environment variables, logs, or
   application source. Generate and install production keys separately during
   deployment; this repository contains no secret material.
+
+
+The Joomla HMAC signer uses the same canonical message agreed for
+`RecoveryMachineAuth`: uppercase ASCII method, exact request URI, Unix
+timestamp, 64-character hexadecimal nonce, and lowercase SHA-256 hex of the
+raw request body, joined with LF characters; the HMAC-SHA256 result is lowercase
+hex. It emits the four `X-MOYSRV-*` authentication headers. PHP's verifier
+enforces a 60-second timestamp window and persists nonce hashes to reject
+replays. The Python signer now rejects non-ASCII methods before uppercasing,
+matching the PHP/Rust ASCII behavior. Its deterministic signature vector is
+covered by the Python test suite. Final byte-for-byte server verification still
+requires running that vector through the deployed PHP service source.
