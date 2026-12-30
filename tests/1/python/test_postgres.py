@@ -131,6 +131,7 @@ class PostgresRecoveryStoreTests(unittest.IsolatedAsyncioTestCase):
 
 
 from moysrv_recovery.abuse_postgres import PostgresAbusePolicy
+from moysrv_recovery.fingerprints import AbuseFingerprintKeyring
 from moysrv_recovery.core import (
     AbuseAction, AbuseDecision, AbuseLimit, AbuseLock, AbuseObservation,
     AbuseSubject, AbuseSubjectKind, SubjectFingerprint, new_ulid,
@@ -238,6 +239,49 @@ class PostgresAbusePolicyTests(unittest.IsolatedAsyncioTestCase):
                 """
             )).fetchone()
         self.assertEqual(row, ("phone", 1, b"h" * 32))
+
+
+    async def test_key_rotation_keeps_old_locks_and_rolling_counts(self):
+        old = AbuseFingerprintKeyring({1: b"a" * 32}, 1)
+        rotated = AbuseFingerprintKeyring(
+            {1: b"a" * 32, 2: b"b" * 32}, 2
+        )
+        old_subjects = old.phone_subjects("+4915112345678")
+        all_subjects = rotated.phone_subjects("+4915112345678")
+        self.assertEqual(len(old_subjects), 1)
+        self.assertEqual(len(all_subjects), 2)
+
+        policy = PostgresAbusePolicy(DSN, [
+            AbuseLimit(
+                AbuseAction.SMS_DISPATCH, AbuseSubjectKind.PHONE,
+                max_attempts=1, window=timedelta(minutes=1),
+            )
+        ])
+        now = datetime.now(timezone.utc)
+        lock = AbuseLock(
+            new_ulid(now), old_subjects[0], "legacy_key_lock", now,
+            now + timedelta(minutes=5),
+        )
+        await policy.create_lock(lock)
+
+        first = await policy.evaluate(AbuseObservation(
+            AbuseAction.SMS_DISPATCH, old_subjects, now
+        ))
+        self.assertIs(first.decision, AbuseDecision.DENY)
+
+        # Use a distinct fingerprint pair without the lock to verify counters:
+        # first observation under v1, second after rotation under v1+v2.
+        other_old = old.phone_subjects("+4915112345679")
+        other_all = rotated.phone_subjects("+4915112345679")
+        await policy.evaluate(AbuseObservation(
+            AbuseAction.SMS_DISPATCH, other_old, now
+        ))
+        second = await policy.evaluate(AbuseObservation(
+            AbuseAction.SMS_DISPATCH, other_all, now + timedelta(seconds=1)
+        ))
+        self.assertIs(
+            second.decision, AbuseDecision.REQUIRE_ADDITIONAL_VERIFICATION
+        )
 
 
 if __name__ == "__main__":
