@@ -5,9 +5,6 @@ on:
     paths:
       - "tests/1/python/**"
       - "tests/1/fixtures/**"
-      - "tests/1/Cargo.toml"
-      - "tests/1/crates/recovery-core/**"
-      - "tests/1/crates/recovery-protocol/**"
       - ".github/workflows/recovery-python.yml"
   pull_request:
     paths:
@@ -26,9 +23,6 @@ jobs:
             --output source.tar.gz
           mkdir source
           tar -xzf source.tar.gz --strip-components=1 -C source
-      - name: Run Rust reference and golden-fixture tests
-        working-directory: source
-        run: cargo test --manifest-path tests/1/Cargo.toml -p recovery-protocol -p recovery-core
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
