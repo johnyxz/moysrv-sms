@@ -4,3 +4,4 @@ from .protocol import (
     AccountLinkResponse, VerifiedPhoneRequest, VerifiedPhoneResponse,
 )
 from .core import *
+from .joomla_hmac import JoomlaHmacConfig, JoomlaHmacError, SignedHeaders
