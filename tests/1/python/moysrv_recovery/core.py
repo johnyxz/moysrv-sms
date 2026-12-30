@@ -11,6 +11,15 @@ import string
 from typing import Optional, Protocol, Sequence
 
 
+def _validate_ulid(value: str) -> None:
+    """Match the value domain of Rust's typed ulid::Ulid fields."""
+    if not isinstance(value, str) or len(value) != 26:
+        raise ValueError("ULID must be a 26-character Crockford Base32 string")
+    normalized = value.upper()
+    if normalized[0] not in "01234567" or any(ch not in _CROCKFORD for ch in normalized):
+        raise ValueError("invalid ULID")
+
+
 def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -77,6 +86,7 @@ class RecoveryGrant:
     consumed_at: Optional[datetime] = None
 
     def __post_init__(self):
+        _validate_ulid(self.id)
         self.created_at = _aware(self.created_at)
         self.expires_at = _aware(self.expires_at)
         if self.consumed_at is not None:
@@ -133,6 +143,15 @@ class RecoveryOperation:
     expires_at: datetime
     lease_until: Optional[datetime] = None
     last_error_code: Optional[str] = None
+
+    def __post_init__(self):
+        _validate_ulid(self.id)
+        _validate_ulid(self.grant_id)
+        self.created_at = _aware(self.created_at)
+        self.updated_at = _aware(self.updated_at)
+        self.expires_at = _aware(self.expires_at)
+        if self.lease_until is not None:
+            self.lease_until = _aware(self.lease_until)
 
     @classmethod
     def new(cls, grant_id: str, now: datetime, expires_at: datetime) -> "RecoveryOperation":
@@ -305,6 +324,7 @@ class AbuseLock:
     released_at: Optional[datetime] = None
 
     def __post_init__(self):
+        _validate_ulid(self.id)
         self.created_at = _aware(self.created_at)
         if self.expires_at is not None:
             self.expires_at = _aware(self.expires_at)
@@ -359,6 +379,10 @@ class AbuseEvaluation:
     matched_lock_ids: tuple[str, ...] = ()
     exceeded_limits: tuple[ExceededAbuseLimit, ...] = ()
     reason_codes: tuple[str, ...] = ()
+
+    def __post_init__(self):
+        for lock_id in self.matched_lock_ids:
+            _validate_ulid(lock_id)
 
     @classmethod
     def allow(cls) -> "AbuseEvaluation":
