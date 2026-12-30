@@ -27,6 +27,9 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install dependencies
+        working-directory: source/tests/1/python
+        run: python -m pip install -r requirements.txt
       - name: Compile
         working-directory: source/tests/1/python
         run: python -m compileall -q moysrv_recovery test_recovery.py
