@@ -10,7 +10,7 @@ from moysrv_recovery import (
     OperationTransitionError, AbuseLock, AbuseSubject, AbuseSubjectKind,
     SubjectFingerprint, AbuseModelError, RecoveryGrant, AbuseAction, AbuseLimit,
     AbuseObservation, AbuseDecision, AbuseEvaluation, ExceededAbuseLimit,
-    RecoveryCoordinator, RecoveryRequester, RecoveryError, new_ulid,
+    RecoveryCoordinator, PersistentRecoveryCoordinator, RecoveryRequester, RecoveryError, new_ulid,
     AccountLinkLookupRequest, VerifiedPhoneRequest,
 )
 
@@ -389,6 +389,134 @@ class CoordinatorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(err.exception.code, "invalid_token")
         self.assertFalse(store.called)
 
+
+
+class PersistentCoordinatorTests(unittest.IsolatedAsyncioTestCase):
+    def _fixtures(self):
+        now = datetime.now(timezone.utc)
+        grant = RecoveryGrant(
+            "01ARZ3NDEKTSV4RRFFQ69G5FAV", "moysrv", "@u:moysrv.ru",
+            b"x" * 32, None, None, None, now,
+            now + timedelta(minutes=5), now,
+        )
+        operation = RecoveryOperation.new(grant.id, now, grant.expires_at)
+        subject = AbuseSubject(
+            AbuseSubjectKind.IP, SubjectFingerprint(1, b"p" * 32)
+        )
+        requester = RecoveryRequester("192.0.2.10", "test-agent", (subject,))
+        return grant, operation, requester
+
+    async def test_persistent_coordinator_runs_full_fenced_lifecycle(self):
+        grant, operation, requester = self._fixtures()
+
+        class Store:
+            calls = []
+            async def claim(self, token_hash):
+                self.calls.append(("claim", token_hash))
+                return grant, operation
+            async def begin_provisioning(self, operation_id, lease_duration):
+                self.calls.append(("begin", operation_id, lease_duration))
+                return 1
+            async def mark_completed(self, operation_id, attempt):
+                self.calls.append(("completed", operation_id, attempt))
+            async def mark_failed(self, *args):
+                self.calls.append(("failed", *args))
+            async def mark_retryable(self, *args):
+                self.calls.append(("retryable", *args))
+
+        class Abuse:
+            actions = []
+            async def evaluate(self, observation):
+                self.actions.append(observation.action)
+                return AbuseEvaluation.allow()
+
+        class Policy:
+            async def check(self, *args):
+                self.called = True
+
+        class Provisioner:
+            async def provision(self, *args):
+                self.called = True
+
+        store, abuse, policy, provisioner = Store(), Abuse(), Policy(), Provisioner()
+        receipt = await PersistentRecoveryCoordinator(
+            store, abuse, policy, provisioner
+        ).execute("one-time-secret", requester)
+
+        self.assertEqual(receipt.grant_id, grant.id)
+        self.assertEqual(abuse.actions, [
+            AbuseAction.RECOVERY_REQUEST, AbuseAction.GRANT_CLAIM
+        ])
+        self.assertEqual([call[0] for call in store.calls],
+                         ["claim", "begin", "completed"])
+        self.assertTrue(policy.called)
+        self.assertTrue(provisioner.called)
+
+    async def test_abuse_denial_happens_before_grant_is_consumed(self):
+        grant, operation, requester = self._fixtures()
+
+        class Store:
+            called = False
+            async def claim(self, token_hash):
+                self.called = True
+                return grant, operation
+
+        class Abuse:
+            async def evaluate(self, observation):
+                return AbuseEvaluation.deny("active_abuse_lock")
+
+        class Noop:
+            async def check(self, *args): pass
+            async def provision(self, *args): pass
+
+        store = Store()
+        with self.assertRaises(RecoveryError) as err:
+            await PersistentRecoveryCoordinator(
+                store, Abuse(), Noop(), Noop()
+            ).execute("one-time-secret", requester)
+        self.assertEqual(err.exception.code, "abuse_denied")
+        self.assertFalse(store.called)
+
+    async def test_provisioning_failure_marks_operation_retryable(self):
+        grant, operation, requester = self._fixtures()
+
+        class Store:
+            transition = None
+            async def claim(self, token_hash): return grant, operation
+            async def begin_provisioning(self, *args): return 1
+            async def mark_retryable(self, *args): self.transition = ("retryable", args)
+            async def mark_failed(self, *args): self.transition = ("failed", args)
+            async def mark_completed(self, *args): self.transition = ("completed", args)
+
+        class Abuse:
+            async def evaluate(self, observation): return AbuseEvaluation.allow()
+        class Policy:
+            async def check(self, *args): pass
+        class Provisioner:
+            async def provision(self, *args):
+                raise RecoveryError("mas_unavailable", "MAS unavailable")
+
+        store = Store()
+        with self.assertRaises(RecoveryError):
+            await PersistentRecoveryCoordinator(
+                store, Abuse(), Policy(), Provisioner()
+            ).execute("one-time-secret", requester)
+        self.assertEqual(store.transition[0], "retryable")
+        self.assertEqual(store.transition[1][2], "mas_unavailable")
+
+    async def test_missing_keyed_fingerprints_rejected(self):
+        grant, operation, requester = self._fixtures()
+        requester = RecoveryRequester(requester.ip, requester.user_agent)
+        class Never:
+            async def claim(self, *args): self.fail("must not claim")
+            async def evaluate(self, *args): self.fail("must not evaluate")
+            async def check(self, *args): pass
+            async def provision(self, *args): pass
+        with self.assertRaises(RecoveryError) as err:
+            await PersistentRecoveryCoordinator(
+                Never(), Never(), Never(), Never()
+            ).execute("one-time-secret", requester)
+        self.assertEqual(err.exception.code, "abuse_fingerprints_required")
 
 
 class SharedCoreScenarioTests(unittest.TestCase):
