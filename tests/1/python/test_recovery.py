@@ -29,7 +29,7 @@ class ProtocolTests(unittest.TestCase):
         with self.assertRaises(ContractError):
             VerifiedPhoneResponse(uuid4(), "+0123456789", now).validate()
 
-    def test_shared_rust_python_protocol_golden_fixture(self):
+    def test_protocol_v1_golden_fixture(self):
         fixture_path = Path(__file__).parents[1] / "fixtures" / "protocol-v1.json"
         fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
         identity = MatrixIdentity("https://auth.moysrv.ru/", "matrix-user-subject")
@@ -348,7 +348,7 @@ class CoordinatorTests(unittest.IsolatedAsyncioTestCase):
 
 
 class SharedCoreScenarioTests(unittest.TestCase):
-    def test_shared_rust_python_operation_scenarios(self):
+    def test_shared_operation_scenarios(self):
         fixture_path = Path(__file__).parents[1] / "fixtures" / "core-scenarios-v1.json"
         fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
         base = datetime.fromisoformat(fixture["base_time"].replace("Z", "+00:00"))
@@ -382,7 +382,7 @@ class SharedCoreScenarioTests(unittest.TestCase):
                             self.assertEqual(result, event["expected_attempt"])
                     self.assertEqual(op.status.value, event["expected_status"])
 
-    def test_shared_rust_python_abuse_lock_lifetime(self):
+    def test_shared_abuse_lock_lifetime(self):
         fixture_path = Path(__file__).parents[1] / "fixtures" / "core-scenarios-v1.json"
         fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
         base = datetime.fromisoformat(fixture["base_time"].replace("Z", "+00:00"))
