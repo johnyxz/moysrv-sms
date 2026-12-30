@@ -1,0 +1,2023 @@
+========== PYTHON RECOVERY TREE ==========
+migrations/0003_recovery_attempt_count_bigint.sql
+migrations/0004_recovery_abuse_persistence.sql
+moysrv_recovery/abuse_postgres.py
+moysrv_recovery/configuration.py
+moysrv_recovery/core.py
+moysrv_recovery/fingerprints.py
+moysrv_recovery/__init__.py
+moysrv_recovery/joomla_hmac.py
+moysrv_recovery/postgres.py
+moysrv_recovery/protocol.py
+moysrv_recovery/__pycache__/abuse_postgres.cpython-314.pyc
+moysrv_recovery/__pycache__/configuration.cpython-314.pyc
+moysrv_recovery/__pycache__/core.cpython-314.pyc
+moysrv_recovery/__pycache__/fingerprints.cpython-314.pyc
+moysrv_recovery/__pycache__/__init__.cpython-314.pyc
+moysrv_recovery/__pycache__/joomla_hmac.cpython-314.pyc
+moysrv_recovery/__pycache__/postgres.cpython-314.pyc
+moysrv_recovery/__pycache__/protocol.cpython-314.pyc
+__pycache__/test_configuration.cpython-314.pyc
+__pycache__/test_postgres.cpython-314.pyc
+__pycache__/test_recovery.cpython-314.pyc
+README.md
+requirements.txt
+test_configuration.py
+test_postgres.py
+test_recovery.py
+
+
+========== PYTHON SOURCE ==========
+----- /opt/moysrv-account-recovery/python/moysrv_recovery/abuse_postgres.py -----
+"""Durable PostgreSQL abuse policy for MOYSRV Recovery.
+
+Only keyed subject fingerprints are persisted; raw IP addresses, phone numbers,
+and account identifiers are deliberately outside this adapter.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from typing import Iterable
+from uuid import uuid4
+
+from psycopg import AsyncConnection
+from psycopg.rows import dict_row
+
+from .core import (
+    AbuseAction,
+    AbuseDecision,
+    AbuseEvaluation,
+    AbuseLimit,
+    AbuseLock,
+    AbuseObservation,
+    AbuseSubject,
+    AbuseSubjectKind,
+    ExceededAbuseLimit,
+    new_ulid,
+)
+
+
+_KIND_TO_DB = {
+    AbuseSubjectKind.IP: "ip",
+    AbuseSubjectKind.PHONE: "phone",
+    AbuseSubjectKind.ACCOUNT: "account",
+}
+_ACTION_TO_DB = {
+    AbuseAction.RECOVERY_REQUEST: "recovery_request",
+    AbuseAction.SMS_DISPATCH: "sms_dispatch",
+    AbuseAction.GRANT_CLAIM: "grant_claim",
+}
+
+
+class AbuseStoreError(RuntimeError):
+    """Abuse persistence contract or database schema error."""
+
+
+def _subject_columns(subject: AbuseSubject) -> tuple[str, int, bytes]:
+    return (
+        _KIND_TO_DB[subject.kind],
+        subject.fingerprint.key_version,
+        subject.fingerprint.digest,
+    )
+
+
+def _lock(row: dict) -> AbuseLock:
+    kind = {
+        "ip": AbuseSubjectKind.IP,
+        "phone": AbuseSubjectKind.PHONE,
+        "account": AbuseSubjectKind.ACCOUNT,
+    }[row["subject_kind"]]
+    from .core import SubjectFingerprint
+    subject = AbuseSubject(
+        kind,
+        SubjectFingerprint(row["fingerprint_key_version"], bytes(row["fingerprint_hash"])),
+    )
+    return AbuseLock(
+        id=row["id"].strip(),
+        subject=subject,
+        reason_code=row["reason_code"],
+        created_at=row["created_at"],
+        expires_at=row["expires_at"],
+        released_at=row["released_at"],
+    )
+
+
+class PostgresAbusePolicy:
+    """Atomic rolling-window evaluator backed by PostgreSQL.
+
+    Limits are supplied by application configuration; this class deliberately
+    invents no thresholds. A subject over a configured limit requires additional
+    verification. An active explicit lock denies the observation.
+
+    Advisory transaction locks serialize evaluations for each fingerprint across
+    workers, so concurrent requests cannot all pass a threshold check based on a
+    stale counter. Hash collisions only cause extra serialization, not bypass.
+    """
+
+    def __init__(self, conninfo: str, limits: Iterable[AbuseLimit] = ()):
+        if not isinstance(conninfo, str) or not conninfo.strip():
+            raise ValueError("conninfo must be a non-empty PostgreSQL connection string")
+        self._conninfo = conninfo
+        self._limits = tuple(limits)
+        if any(not isinstance(limit, AbuseLimit) for limit in self._limits):
+            raise TypeError("limits must contain AbuseLimit values")
+        keys = [(item.action, item.subject_kind) for item in self._limits]
+        if len(keys) != len(set(keys)):
+            raise ValueError("only one limit may be configured per action and subject kind")
+
+    async def _connect(self):
+        return await AsyncConnection.connect(
+            self._conninfo, row_factory=dict_row, autocommit=False
+        )
+
+    async def verify_schema(self) -> None:
+        expected = {
+            "recovery_abuse_events": {
+                "id", "observation_id", "action", "subject_kind",
+                "fingerprint_key_version", "fingerprint_hash", "observed_at",
+            },
+            "recovery_abuse_locks": {
+                "id", "subject_kind", "fingerprint_key_version",
+                "fingerprint_hash", "reason_code", "created_at",
+                "expires_at", "released_at",
+            },
+        }
+        async with await self._connect() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    """
+                    SELECT table_name, column_name
+                      FROM information_schema.columns
+                     WHERE table_schema = 'public'
+                       AND table_name IN ('recovery_abuse_events', 'recovery_abuse_locks')
+                    """
+                )
+                actual: dict[str, set[str]] = {}
+                for row in await cur.fetchall():
+                    actual.setdefault(row["table_name"], set()).add(row["column_name"])
+        missing = {
+            table: sorted(columns - actual.get(table, set()))
+            for table, columns in expected.items()
+            if columns - actual.get(table, set())
+        }
+        if missing:
+            raise AbuseStoreError(f"incompatible abuse schema; missing columns: {missing}")
+
+    async def evaluate(self, observation: AbuseObservation) -> AbuseEvaluation:
+        if not isinstance(observation, AbuseObservation):
+            raise TypeError("observation must be an AbuseObservation")
+
+        # Stable ordering prevents deadlocks when observations contain several
+        # subjects and concurrent requests overlap only partially.
+        subjects = sorted(
+            observation.subjects,
+            key=lambda item: (
+                _KIND_TO_DB[item.kind],
+                item.fingerprint.key_version,
+                item.fingerprint.digest,
+            ),
+        )
+        action = _ACTION_TO_DB[observation.action]
+        observation_id = uuid4()
+        matched_lock_ids: set[str] = set()
+        exceeded: set[ExceededAbuseLimit] = set()
+
+        async with await self._connect() as conn:
+            async with conn.transaction():
+                async with conn.cursor() as cur:
+                    for subject in subjects:
+                        kind, version, digest = _subject_columns(subject)
+                        lock_key = f"{kind}:{version}:{digest.hex()}"
+                        await cur.execute(
+                            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                            (lock_key,),
+                        )
+
+                    for subject in subjects:
+                        kind, version, digest = _subject_columns(subject)
+                        await cur.execute(
+                            """
+                            INSERT INTO public.recovery_abuse_events
+                                (observation_id, action, subject_kind,
+                                 fingerprint_key_version, fingerprint_hash, observed_at)
+                            VALUES (%s, %s, %s, %s, %s, %s)
+                            """,
+                            (observation_id, action, kind, version, digest,
+                             observation.observed_at),
+                        )
+
+                    for subject in subjects:
+                        kind, version, digest = _subject_columns(subject)
+                        await cur.execute(
+                            """
+                            SELECT id
+                              FROM public.recovery_abuse_locks
+                             WHERE subject_kind = %s
+                               AND fingerprint_key_version = %s
+                               AND fingerprint_hash = %s
+                               AND created_at <= %s
+                               AND released_at IS NULL
+                               AND (expires_at IS NULL OR expires_at > %s)
+                             ORDER BY created_at, id
+                            """,
+                            (kind, version, digest,
+                             observation.observed_at, observation.observed_at),
+                        )
+                        matched_lock_ids.update(
+                            row["id"].strip() for row in await cur.fetchall()
+                        )
+
+                    # One logical observation may have a fingerprint row for
+                    # every retained key version. Count distinct observation_id
+                    # so key rotation does not multiply attempts or reset limits.
+                    for kind_enum in AbuseSubjectKind:
+                        kind_subjects = [
+                            item for item in subjects if item.kind is kind_enum
+                        ]
+                        if not kind_subjects:
+                            continue
+                        kind = _KIND_TO_DB[kind_enum]
+                        for limit in self._limits:
+                            if (
+                                limit.action is not observation.action
+                                or limit.subject_kind is not kind_enum
+                            ):
+                                continue
+                            cutoff = observation.observed_at - limit.window
+                            alternatives = " OR ".join(
+                                "(fingerprint_key_version = %s AND fingerprint_hash = %s)"
+                                for _ in kind_subjects
+                            )
+                            fingerprint_params = [
+                                value
+                                for item in kind_subjects
+                                for value in (
+                                    item.fingerprint.key_version,
+                                    item.fingerprint.digest,
+                                )
+                            ]
+                            await cur.execute(
+                                f"""
+                                SELECT count(DISTINCT observation_id) AS attempts
+                                  FROM public.recovery_abuse_events
+                                 WHERE action = %s
+                                   AND subject_kind = %s
+                                   AND ({alternatives})
+                                   AND observed_at > %s
+                                   AND observed_at <= %s
+                                """,
+                                (action, kind, *fingerprint_params, cutoff,
+                                 observation.observed_at),
+                            )
+                            attempts = (await cur.fetchone())["attempts"]
+                            if attempts > limit.max_attempts:
+                                exceeded.add(ExceededAbuseLimit(
+                                    limit.action, limit.subject_kind,
+                                    limit.max_attempts, limit.window,
+                                ))
+
+        exceeded_limits = tuple(sorted(
+            exceeded,
+            key=lambda item: (
+                _ACTION_TO_DB[item.action],
+                _KIND_TO_DB[item.subject_kind],
+                item.max_attempts,
+                item.window.total_seconds(),
+            ),
+        ))
+        locks = tuple(sorted(matched_lock_ids))
+        reasons = []
+        if locks:
+            reasons.append("active_abuse_lock")
+----- /opt/moysrv-account-recovery/python/moysrv_recovery/configuration.py -----
+"""Strict runtime configuration loaders for recovery abuse protection.
+
+Secrets are read from a dedicated root-owned JSON file. No defaults are
+provided for abuse thresholds: deployments must configure every intended rule.
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+import stat
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+from .core import AbuseAction, AbuseLimit, AbuseSubjectKind
+from .fingerprints import AbuseFingerprintError, AbuseFingerprintKeyring
+
+
+class RecoveryConfigError(ValueError):
+    """Invalid or insecure recovery runtime configuration."""
+
+
+_HEX = re.compile(r"(?:[0-9a-fA-F]{2})+\Z", re.ASCII)
+_ACTIONS = {item.value: item for item in AbuseAction}
+_KINDS = {item.value: item for item in AbuseSubjectKind}
+
+
+def _read_root_secret_file(path: str | os.PathLike[str]) -> bytes:
+    """Read a regular root-owned secret file; allow only dedicated-group read access."""
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(os.fspath(path), flags)
+    except OSError as exc:
+        raise RecoveryConfigError(f"cannot open secret file: {exc}") from exc
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise RecoveryConfigError("secret path must be a regular file")
+        if info.st_uid != 0:
+            raise RecoveryConfigError("secret file must be owned by root")
+        if info.st_mode & 0o027:
+            raise RecoveryConfigError("secret file must be root:group 0640 or stricter (no world access)")
+        chunks = []
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def _decode_json(raw: bytes, label: str) -> dict[str, Any]:
+    try:
+        value = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RecoveryConfigError(f"{label} must be valid UTF-8 JSON") from exc
+    if not isinstance(value, dict):
+        raise RecoveryConfigError(f"{label} root must be a JSON object")
+    return value
+
+
+def parse_fingerprint_keyring(raw: str | bytes) -> AbuseFingerprintKeyring:
+    """Load versioned HMAC keys from a protected root-owned JSON file.
+
+    Format: {"active_version": 2, "keys": {"1": "<hex>", "2": "<hex>"}}
+    Every retained key is loaded so historical fingerprints/locks remain usable.
+    """
+    payload = raw.encode("utf-8") if isinstance(raw, str) else raw
+    if not isinstance(payload, bytes):
+        raise RecoveryConfigError("fingerprint key configuration must be text or bytes")
+    data = _decode_json(payload, "fingerprint key file")
+    if set(data) != {"active_version", "keys"}:
+        raise RecoveryConfigError("fingerprint key file requires only active_version and keys")
+    active = data["active_version"]
+    entries = data["keys"]
+    if isinstance(active, bool) or not isinstance(active, int):
+        raise RecoveryConfigError("active_version must be an integer")
+    if not isinstance(entries, dict) or not entries:
+        raise RecoveryConfigError("keys must be a non-empty object")
+    keys: dict[int, bytes] = {}
+    for raw_version, raw_key in entries.items():
+        if not isinstance(raw_version, str) or not raw_version.isascii() or not raw_version.isdecimal():
+            raise RecoveryConfigError("key versions must be decimal strings")
+        version = int(raw_version)
+        if str(version) != raw_version or not 1 <= version <= 65535:
+            raise RecoveryConfigError("key versions must be canonical integers from 1 to 65535")
+        if not isinstance(raw_key, str) or not _HEX.fullmatch(raw_key):
+            raise RecoveryConfigError(f"key version {version} must be hexadecimal")
+        key = bytes.fromhex(raw_key)
+        if len(key) < 32:
+            raise RecoveryConfigError(f"key version {version} must contain at least 32 bytes")
+        keys[version] = key
+    try:
+        return AbuseFingerprintKeyring(keys, active)
+    except AbuseFingerprintError as exc:
+        raise RecoveryConfigError(str(exc)) from exc
+
+
+def load_fingerprint_keyring(path: str | os.PathLike[str]) -> AbuseFingerprintKeyring:
+    """Load keys only from a protected root-owned secret file."""
+    return parse_fingerprint_keyring(_read_root_secret_file(path))
+
+
+def parse_abuse_limits(raw: str | bytes) -> tuple[AbuseLimit, ...]:
+    """Parse explicitly configured rolling-window limits; empty means no limits."""
+    try:
+        value = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
+    except (UnicodeDecodeError, json.JSONDecodeError, TypeError) as exc:
+        raise RecoveryConfigError("abuse limits must be valid JSON") from exc
+    if not isinstance(value, list):
+        raise RecoveryConfigError("abuse limits root must be a JSON array")
+    limits = []
+    seen = set()
+    for index, item in enumerate(value):
+        if not isinstance(item, dict) or set(item) != {
+            "action", "subject_kind", "max_attempts", "window_seconds"
+        }:
+            raise RecoveryConfigError(f"abuse limit {index} has an invalid shape")
+        action = _ACTIONS.get(item["action"]) if isinstance(item["action"], str) else None
+        kind = _KINDS.get(item["subject_kind"]) if isinstance(item["subject_kind"], str) else None
+        attempts = item["max_attempts"]
+        seconds = item["window_seconds"]
+        if action is None or kind is None:
+            raise RecoveryConfigError(f"abuse limit {index} has an unknown action or subject_kind")
+        if isinstance(attempts, bool) or not isinstance(attempts, int):
+            raise RecoveryConfigError(f"abuse limit {index} max_attempts must be an integer")
+        if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
+            raise RecoveryConfigError(f"abuse limit {index} window_seconds must be numeric")
+        if isinstance(seconds, float) and (not math.isfinite(seconds) or not seconds.is_integer()):
+            raise RecoveryConfigError(f"abuse limit {index} window_seconds must be a finite whole number")
+        if seconds <= 0:
+            raise RecoveryConfigError(f"abuse limit {index} window_seconds must be positive")
+        key = (action, kind)
+        if key in seen:
+            raise RecoveryConfigError(f"duplicate abuse limit for {action.value}/{kind.value}")
+        seen.add(key)
+        try:
+            limits.append(AbuseLimit(action, kind, attempts, timedelta(seconds=int(seconds))))
+        except (ValueError, OverflowError) as exc:
+            raise RecoveryConfigError(f"invalid abuse limit {index}: {exc}") from exc
+    return tuple(limits)
+
+
+def load_abuse_limits(path: str | os.PathLike[str]) -> tuple[AbuseLimit, ...]:
+    try:
+        raw = Path(path).read_bytes()
+    except OSError as exc:
+        raise RecoveryConfigError(f"cannot read abuse limits file: {exc}") from exc
+    return parse_abuse_limits(raw)
+
+
+__all__ = [
+    "RecoveryConfigError",
+    "parse_fingerprint_keyring",
+    "load_fingerprint_keyring",
+    "parse_abuse_limits",
+    "load_abuse_limits",
+]
+----- /opt/moysrv-account-recovery/python/moysrv_recovery/core.py -----
+"""MOYSRV Recovery domain core. No database or external-system dependencies."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from enum import Enum
+from hashlib import sha256
+import ipaddress
+import secrets
+import string
+from typing import Optional, Protocol, Sequence
+
+
+def _validate_ulid(value: str) -> None:
+    """Match the value domain of Rust's typed ulid::Ulid fields."""
+    if not isinstance(value, str) or len(value) != 26:
+        raise ValueError("ULID must be a 26-character Crockford Base32 string")
+    normalized = value.upper()
+    if normalized[0] not in "01234567" or any(ch not in _CROCKFORD for ch in normalized):
+        raise ValueError("invalid ULID")
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _aware(value: datetime) -> datetime:
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("datetime must be timezone-aware")
+    return value.astimezone(timezone.utc)
+
+
+_CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+
+def new_ulid(now: Optional[datetime] = None) -> str:
+    """Generate a canonical 26-character ULID (48-bit ms timestamp + 80-bit randomness)."""
+    stamp = int(_aware(now or utc_now()).timestamp() * 1000)
+    if not 0 <= stamp < 2**48:
+        raise ValueError("ULID timestamp out of range")
+    value = (stamp << 80) | secrets.randbits(80)
+    chars = []
+    for _ in range(26):
+        chars.append(_CROCKFORD[value & 31])
+        value >>= 5
+    return "".join(reversed(chars))
+
+
+class RecoveryError(Exception):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+@dataclass(frozen=True)
+class RecoveryRequester:
+    ip: Optional[ipaddress.IPv4Address | ipaddress.IPv6Address] = None
+    user_agent: Optional[str] = None
+    abuse_subjects: tuple["AbuseSubject", ...] = ()
+
+    def __post_init__(self):
+        if self.ip is not None and not isinstance(
+            self.ip, (ipaddress.IPv4Address, ipaddress.IPv6Address)
+        ):
+            object.__setattr__(self, "ip", ipaddress.ip_address(self.ip))
+
+
+@dataclass(frozen=True)
+class RecoveryReceipt:
+    grant_id: str
+    identity_provider: str
+    subject_id: str
+
+    def __post_init__(self):
+        _validate_ulid(self.grant_id)
+
+
+@dataclass
+class RecoveryGrant:
+    id: str
+    identity_provider: str
+    subject_id: str
+    token_hash: bytes
+    requester_ip: Optional[ipaddress.IPv4Address | ipaddress.IPv6Address]
+    user_agent: Optional[str]
+    human_name: Optional[str]
+    created_at: datetime
+    expires_at: datetime
+    consumed_at: Optional[datetime] = None
+
+    def __post_init__(self):
+        _validate_ulid(self.id)
+        self.created_at = _aware(self.created_at)
+        self.expires_at = _aware(self.expires_at)
+        if self.consumed_at is not None:
+            self.consumed_at = _aware(self.consumed_at)
+        if len(self.token_hash) != 32:
+            raise ValueError("token_hash must contain exactly 32 bytes")
+        if self.requester_ip is not None and not isinstance(
+            self.requester_ip, (ipaddress.IPv4Address, ipaddress.IPv6Address)
+        ):
+            self.requester_ip = ipaddress.ip_address(self.requester_ip)
+
+    def is_valid_at(self, now: datetime) -> bool:
+        now = _aware(now)
+        return self.consumed_at is None and self.expires_at > now and self.expires_at > self.created_at
+
+    def is_consumed_valid_at(self, now: datetime) -> bool:
+        now = _aware(now)
+        return self.consumed_at is not None and self.expires_at > now and self.expires_at > self.created_at
+
+
+class RecoveryOperationStatus(str, Enum):
+    CLAIMED = "Claimed"
+    PROVISIONING = "Provisioning"
+    RETRYABLE = "Retryable"
+    COMPLETED = "Completed"
+    FAILED = "Failed"
+    EXPIRED = "Expired"
+
+
+class OperationTransitionError(ValueError):
+    INVALID_TRANSITION = "InvalidTransition"
+    EXPIRED = "Expired"
+    NOT_EXPIRED = "NotExpired"
+    INVALID_EXPIRY = "InvalidExpiry"
+    INVALID_LEASE_DURATION = "InvalidLeaseDuration"
+    LEASE_ACTIVE = "LeaseActive"
+    LEASE_EXPIRED = "LeaseExpired"
+    STALE_ATTEMPT = "StaleAttempt"
+    ATTEMPT_LIMIT_REACHED = "AttemptLimitReached"
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+@dataclass
+class RecoveryOperation:
+    id: str
+    grant_id: str
+    status: RecoveryOperationStatus
+    attempt_count: int
+    created_at: datetime
+    updated_at: datetime
+    expires_at: datetime
+    lease_until: Optional[datetime] = None
+    last_error_code: Optional[str] = None
+
+    def __post_init__(self):
+        _validate_ulid(self.id)
+        _validate_ulid(self.grant_id)
+        if isinstance(self.attempt_count, bool) or not isinstance(self.attempt_count, int) or not 0 <= self.attempt_count <= 2**32 - 1:
+            raise ValueError("attempt_count must fit Rust u32")
+        self.created_at = _aware(self.created_at)
+        self.updated_at = _aware(self.updated_at)
+        self.expires_at = _aware(self.expires_at)
+        if self.lease_until is not None:
+            self.lease_until = _aware(self.lease_until)
+
+    @classmethod
+    def new(cls, grant_id: str, now: datetime, expires_at: datetime) -> "RecoveryOperation":
+        now, expires_at = _aware(now), _aware(expires_at)
+        if expires_at <= now:
+            raise OperationTransitionError(OperationTransitionError.INVALID_EXPIRY)
+        return cls(new_ulid(now), grant_id, RecoveryOperationStatus.CLAIMED, 0,
+                   now, now, expires_at)
+
+    def begin_provisioning(self, now: datetime, lease_duration: timedelta) -> int:
+        now = _aware(now)
+        self._expire_if_due(now)
+        if lease_duration <= timedelta(0):
+            raise OperationTransitionError(OperationTransitionError.INVALID_LEASE_DURATION)
+
+        if self.status in (RecoveryOperationStatus.CLAIMED, RecoveryOperationStatus.RETRYABLE):
+            pass
+        elif self.status is RecoveryOperationStatus.PROVISIONING:
+            if self.lease_until is None:
+                raise OperationTransitionError(OperationTransitionError.INVALID_TRANSITION)
+            if now < self.lease_until:
+                raise OperationTransitionError(OperationTransitionError.LEASE_ACTIVE)
+        else:
+            raise OperationTransitionError(OperationTransitionError.INVALID_TRANSITION)
+
+        if self.attempt_count >= 2**32 - 1:
+            raise OperationTransitionError(OperationTransitionError.ATTEMPT_LIMIT_REACHED)
+        next_attempt = self.attempt_count + 1
+        lease_until = now + lease_duration
+        if lease_until > self.expires_at:
+            raise OperationTransitionError(OperationTransitionError.INVALID_LEASE_DURATION)
+
+        self.attempt_count = next_attempt
+        self.status = RecoveryOperationStatus.PROVISIONING
+        self.updated_at = now
+        self.lease_until = lease_until
+        self.last_error_code = None
+        return next_attempt
+
+    def mark_retryable(self, now: datetime, attempt: int, error_code: str) -> None:
+        self._validate_active_attempt(now, attempt)
+        self.status = RecoveryOperationStatus.RETRYABLE
+        self.updated_at = _aware(now)
+        self.lease_until = None
+        self.last_error_code = error_code
+
+    def mark_failed(self, now: datetime, attempt: int, error_code: str) -> None:
+        self._validate_active_attempt(now, attempt)
+        self.status = RecoveryOperationStatus.FAILED
+        self.updated_at = _aware(now)
+        self.lease_until = None
+        self.last_error_code = error_code
+
+    def mark_completed(self, now: datetime, attempt: int) -> None:
+        self._validate_active_attempt(now, attempt)
+        self.status = RecoveryOperationStatus.COMPLETED
+        self.updated_at = _aware(now)
+        self.lease_until = None
+        self.last_error_code = None
+
+    def expire(self, now: datetime) -> None:
+        now = _aware(now)
+        if self.is_terminal():
+            raise OperationTransitionError(OperationTransitionError.INVALID_TRANSITION)
+        if now < self.expires_at:
+            raise OperationTransitionError(OperationTransitionError.NOT_EXPIRED)
+        self.status = RecoveryOperationStatus.EXPIRED
+        self.updated_at = now
+        self.lease_until = None
+
+    def is_terminal(self) -> bool:
+        return self.status in (RecoveryOperationStatus.COMPLETED,
+                               RecoveryOperationStatus.FAILED,
+                               RecoveryOperationStatus.EXPIRED)
+
+    def _validate_active_attempt(self, now: datetime, attempt: int) -> None:
+        now = _aware(now)
+        self._expire_if_due(now)
+        if self.status is not RecoveryOperationStatus.PROVISIONING:
+            raise OperationTransitionError(OperationTransitionError.INVALID_TRANSITION)
+        if attempt != self.attempt_count:
+            raise OperationTransitionError(OperationTransitionError.STALE_ATTEMPT)
+        if self.lease_until is None:
+            raise OperationTransitionError(OperationTransitionError.INVALID_TRANSITION)
+        if now >= self.lease_until:
+            raise OperationTransitionError(OperationTransitionError.LEASE_EXPIRED)
+
+    def _expire_if_due(self, now: datetime) -> None:
+        if _aware(now) >= self.expires_at:
+            self.status = RecoveryOperationStatus.EXPIRED
+            self.updated_at = _aware(now)
+            self.lease_until = None
+            raise OperationTransitionError(OperationTransitionError.EXPIRED)
+
+
+class AbuseSubjectKind(str, Enum):
+    IP = "Ip"
+    PHONE = "Phone"
+    ACCOUNT = "Account"
+
+----- /opt/moysrv-account-recovery/python/moysrv_recovery/fingerprints.py -----
+"""Versioned keyed fingerprints for abuse-policy subjects.
+
+The HMAC key is a server-side secret. Only the resulting 32-byte digest and
+its non-secret key version are persisted by PostgresAbusePolicy.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import ipaddress
+import re
+from collections.abc import Mapping
+
+from .core import AbuseSubject, AbuseSubjectKind, SubjectFingerprint
+
+
+_PHONE_E164 = re.compile(r"^\+[1-9][0-9]{1,14}$")
+_DOMAIN = b"MOYSRV-ACCOUNT-RECOVERY-ABUSE\x00"
+
+
+class AbuseFingerprintError(ValueError):
+    """Invalid or unavailable keyed fingerprint configuration/input."""
+
+
+class AbuseFingerprintKeyring:
+    def __init__(
+        self, keys: Mapping[int, bytes], active_version: int
+    ):
+        if not isinstance(keys, Mapping) or not keys:
+            raise AbuseFingerprintError("at least one fingerprint key is required")
+        normalized: dict[int, bytes] = {}
+        for version, key in keys.items():
+            if isinstance(version, bool) or not isinstance(version, int) or not 1 <= version <= 65535:
+                raise AbuseFingerprintError("key versions must be integers from 1 to 65535")
+            if not isinstance(key, bytes) or len(key) < 32:
+                raise AbuseFingerprintError("each fingerprint key must contain at least 32 bytes")
+            normalized[version] = bytes(key)
+        if (
+            isinstance(active_version, bool)
+            or not isinstance(active_version, int)
+            or active_version not in normalized
+        ):
+            raise AbuseFingerprintError("active key version is not present in the keyring")
+        self._keys = normalized
+        self.active_version = active_version
+
+    def _fingerprint_at(
+        self, kind: AbuseSubjectKind, payload: bytes, version: int
+    ) -> AbuseSubject:
+        message = (
+            _DOMAIN + version.to_bytes(2, "big")
+            + kind.value.encode("ascii") + b"\x00" + payload
+        )
+        digest = hmac.new(self._keys[version], message, hashlib.sha256).digest()
+        return AbuseSubject(kind, SubjectFingerprint(version, digest))
+
+    def _fingerprint(self, kind: AbuseSubjectKind, payload: bytes) -> AbuseSubject:
+        return self._fingerprint_at(kind, payload, self.active_version)
+
+    def _all_fingerprints(
+        self, kind: AbuseSubjectKind, payload: bytes
+    ) -> tuple[AbuseSubject, ...]:
+        # Include every retained key version so historical locks and counters
+        # remain visible after rotation. Keep old keys until related records expire.
+        return tuple(
+            self._fingerprint_at(kind, payload, version)
+            for version in sorted(self._keys)
+        )
+
+    def ip(self, value: str | ipaddress.IPv4Address | ipaddress.IPv6Address) -> AbuseSubject:
+        try:
+            address = ipaddress.ip_address(value)
+        except ValueError as exc:
+            raise AbuseFingerprintError("invalid IP address") from exc
+        return self._fingerprint(AbuseSubjectKind.IP, address.compressed.encode("ascii"))
+
+    def ip_subjects(
+        self, value: str | ipaddress.IPv4Address | ipaddress.IPv6Address
+    ) -> tuple[AbuseSubject, ...]:
+        try:
+            address = ipaddress.ip_address(value)
+        except ValueError as exc:
+            raise AbuseFingerprintError("invalid IP address") from exc
+        return self._all_fingerprints(
+            AbuseSubjectKind.IP, address.compressed.encode("ascii")
+        )
+
+    def phone(self, value: str) -> AbuseSubject:
+        if not isinstance(value, str) or not _PHONE_E164.fullmatch(value):
+            raise AbuseFingerprintError("phone number must be canonical E.164")
+        return self._fingerprint(AbuseSubjectKind.PHONE, value.encode("ascii"))
+
+    def phone_subjects(self, value: str) -> tuple[AbuseSubject, ...]:
+        if not isinstance(value, str) or not _PHONE_E164.fullmatch(value):
+            raise AbuseFingerprintError("phone number must be canonical E.164")
+        return self._all_fingerprints(
+            AbuseSubjectKind.PHONE, value.encode("ascii")
+        )
+
+    def account(self, identity_provider: str, subject_id: str) -> AbuseSubject:
+        payload = self._account_payload(identity_provider, subject_id)
+        return self._fingerprint(AbuseSubjectKind.ACCOUNT, payload)
+
+    def account_subjects(
+        self, identity_provider: str, subject_id: str
+    ) -> tuple[AbuseSubject, ...]:
+        return self._all_fingerprints(
+            AbuseSubjectKind.ACCOUNT,
+            self._account_payload(identity_provider, subject_id),
+        )
+
+    @staticmethod
+    def _account_payload(identity_provider: str, subject_id: str) -> bytes:
+        if not isinstance(identity_provider, str) or not identity_provider:
+            raise AbuseFingerprintError("identity_provider must be non-empty text")
+        if not isinstance(subject_id, str) or not subject_id:
+            raise AbuseFingerprintError("subject_id must be non-empty text")
+        issuer = identity_provider.encode("utf-8")
+        subject = subject_id.encode("utf-8")
+        # Length-prefixing makes the pair unambiguous without altering
+        # case-sensitive OIDC subject identifiers.
+        return (
+            len(issuer).to_bytes(4, "big") + issuer
+            + len(subject).to_bytes(4, "big") + subject
+        )
+
+
+def requester_abuse_subjects(
+    keyring: AbuseFingerprintKeyring,
+    ip: str | ipaddress.IPv4Address | ipaddress.IPv6Address,
+    phone_e164: str,
+    identity_provider: str,
+    subject_id: str,
+) -> tuple[AbuseSubject, ...]:
+    """Build the complete IP/phone/account subject set for a recovery request.
+
+    All identifiers are converted to versioned keyed fingerprints before they
+    enter the coordinator; raw phone/account identifiers are never persisted
+    in the abuse event or lock tables.
+    """
+    if not isinstance(keyring, AbuseFingerprintKeyring):
+        raise AbuseFingerprintError("a configured fingerprint keyring is required")
+    return (
+        keyring.ip_subjects(ip)
+        + keyring.phone_subjects(phone_e164)
+        + keyring.account_subjects(identity_provider, subject_id)
+    )
+
+
+
+__all__ = ["AbuseFingerprintError", "AbuseFingerprintKeyring", "requester_abuse_subjects"]
+----- /opt/moysrv-account-recovery/python/moysrv_recovery/__init__.py -----
+"""MOYSRV Account Recovery Python port."""
+from .protocol import (
+    ContractError, MatrixIdentity, AccountLinkLookupRequest, AccountLinkStatus,
+    AccountLinkResponse, VerifiedPhoneRequest, VerifiedPhoneResponse,
+)
+from .core import *
+from .joomla_hmac import JoomlaHmacConfig, JoomlaHmacError, SignedHeaders
+from .postgres import PostgresRecoveryStore, RecoveryStoreError
+
+from .abuse_postgres import PostgresAbusePolicy, AbuseStoreError
+
+from .fingerprints import AbuseFingerprintError, AbuseFingerprintKeyring, requester_abuse_subjects
+
+from .configuration import (
+    RecoveryConfigError, parse_fingerprint_keyring, load_fingerprint_keyring,
+    parse_abuse_limits, load_abuse_limits,
+)
+----- /opt/moysrv-account-recovery/python/moysrv_recovery/joomla_hmac.py -----
+"""HMAC-SHA256 request authentication for the Joomla recovery connector."""
+from __future__ import annotations
+import hashlib
+import hmac
+import os
+import stat
+from pathlib import Path
+import re
+import time
+from dataclasses import dataclass
+
+DEFAULT_CONFIG = "/etc/moysrv-account-recovery/joomla-hmac.conf"
+_HEX_64 = re.compile(r"[0-9a-fA-F]{64}\Z", re.ASCII)
+_SECRET_HEX = re.compile(r"(?:[0-9a-fA-F]{2}){32,}\Z", re.ASCII)
+_KEY_ID = re.compile(r"[a-zA-Z0-9_-]{1,32}\Z", re.ASCII)
+_TIMESTAMP = re.compile(r"[0-9]{10,12}\Z", re.ASCII)
+
+class JoomlaHmacError(ValueError):
+    """Invalid HMAC configuration or request canonicalization input."""
+
+@dataclass(frozen=True)
+class SignedHeaders:
+    key_id: str
+    timestamp: str
+    nonce: str
+    signature: str
+
+    def as_http_headers(self) -> dict[str, str]:
+        """Return the exact header names consumed by Joomla RecoveryMachineAuth."""
+        return {
+            "X-MOYSRV-Key-Id": self.key_id,
+            "X-MOYSRV-Timestamp": self.timestamp,
+            "X-MOYSRV-Nonce": self.nonce,
+            "X-MOYSRV-Signature": self.signature,
+        }
+
+@dataclass(frozen=True)
+class JoomlaHmacConfig:
+    key_id: str
+    secret: bytes
+
+    def __post_init__(self):
+        if not isinstance(self.key_id, str) or not _KEY_ID.fullmatch(self.key_id):
+            raise JoomlaHmacError("key_id must match Joomla ASCII key identifier format")
+        if not isinstance(self.secret, bytes) or len(self.secret) < 32:
+            raise JoomlaHmacError("secret must contain at least 32 bytes")
+
+    @classmethod
+    def load(cls):
+        return cls.from_file(
+            os.environ.get("MOYSRV_JOOMLA_HMAC_CONFIG", DEFAULT_CONFIG),
+            require_secure=True,
+        )
+
+    @classmethod
+    def from_file(cls, path, *, require_secure=False):
+        try:
+            if require_secure:
+                flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+                fd = os.open(os.fspath(path), flags)
+                try:
+                    info = os.fstat(fd)
+                    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0:
+                        raise JoomlaHmacError("HMAC config must be a regular root-owned file")
+                    if info.st_mode & 0o027:
+                        raise JoomlaHmacError("HMAC config must be root:group 0640 or stricter")
+                    chunks = []
+                    while True:
+                        chunk = os.read(fd, 65536)
+                        if not chunk:
+                            break
+                        chunks.append(chunk)
+                    contents = b"".join(chunks).decode("utf-8")
+                finally:
+                    os.close(fd)
+            else:
+                contents = Path(path).read_text(encoding="utf-8")
+        except JoomlaHmacError:
+            raise
+        except (OSError, UnicodeDecodeError) as exc:
+            raise JoomlaHmacError(f"configuration I/O error: {exc}") from exc
+        values = {}
+        for raw_line in contents.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if "=" not in line:
+                raise JoomlaHmacError("expected key=value")
+            key, value = (part.strip() for part in line.split("=", 1))
+            if key not in ("key_id", "secret_hex"):
+                raise JoomlaHmacError("unknown field")
+            if key in values:
+                raise JoomlaHmacError("duplicate field")
+            values[key] = value
+        key_id = values.get("key_id", "")
+        if not _KEY_ID.fullmatch(key_id):
+            raise JoomlaHmacError("missing or invalid key_id")
+        secret_hex = values.get("secret_hex")
+        if secret_hex is None:
+            raise JoomlaHmacError("missing secret_hex")
+        if not _SECRET_HEX.fullmatch(secret_hex):
+            raise JoomlaHmacError("secret_hex must encode at least 32 bytes")
+        return cls(key_id, bytes.fromhex(secret_hex))
+
+    def sign_request(self, method, request_uri, body):
+        return self.sign_at(method, request_uri, int(time.time()), os.urandom(32).hex(), body)
+
+    def sign_at(self, method, request_uri, timestamp, nonce, body):
+        if not isinstance(method, str) or not method or not method.isascii():
+            raise JoomlaHmacError("invalid HTTP method")
+        normalized_method = method.upper()
+        if not all(33 <= ord(char) <= 126 for char in normalized_method):
+            raise JoomlaHmacError("invalid HTTP method")
+        if (not isinstance(request_uri, str) or not request_uri
+                or "\r" in request_uri or "\n" in request_uri):
+            raise JoomlaHmacError("invalid request URI")
+        if (isinstance(timestamp, bool) or not isinstance(timestamp, int)
+                or not _TIMESTAMP.fullmatch(str(timestamp))):
+            raise JoomlaHmacError("timestamp must contain 10 to 12 decimal digits")
+        if not isinstance(nonce, str) or not _HEX_64.fullmatch(nonce):
+            raise JoomlaHmacError("nonce must contain exactly 64 hexadecimal characters")
+        nonce = nonce.lower()
+        if not isinstance(body, bytes):
+            raise JoomlaHmacError("body must be bytes")
+        body_hash = hashlib.sha256(body).hexdigest()
+        canonical = f"{normalized_method}\n{request_uri}\n{timestamp}\n{nonce}\n{body_hash}"
+        signature = hmac.new(self.secret, canonical.encode("utf-8"), hashlib.sha256).hexdigest()
+        return SignedHeaders(self.key_id, str(timestamp), nonce, signature)
+----- /opt/moysrv-account-recovery/python/moysrv_recovery/postgres.py -----
+"""Async PostgreSQL persistence for MOYSRV Recovery.
+
+Requires psycopg 3. All state transitions are serialized with row locks and
+re-validated by the domain state machine before being committed.
+"""
+from __future__ import annotations
+
+import ipaddress
+from datetime import datetime, timedelta, timezone
+from typing import Optional
+
+from psycopg import AsyncConnection
+from psycopg.rows import dict_row
+
+from .core import (
+    OperationTransitionError,
+    RecoveryGrant,
+    RecoveryOperation,
+    RecoveryOperationStatus,
+    new_ulid,
+)
+
+
+class RecoveryStoreError(RuntimeError):
+    """Persistence contract or database schema error."""
+
+
+def _grant(row: dict) -> RecoveryGrant:
+    ip = row["requester_ip"]
+    if ip is not None:
+        # psycopg decodes inet as an ipaddress interface (address/prefix).
+        ip = ip.ip if hasattr(ip, "ip") else ipaddress.ip_address(str(ip).split("/")[0])
+    return RecoveryGrant(
+        id=row["id"].strip(),
+        identity_provider=row["identity_provider"],
+        subject_id=row["subject_id"],
+        token_hash=bytes(row["token_hash"]),
+        requester_ip=ip,
+        user_agent=row["user_agent"],
+        human_name=row["human_name"],
+        created_at=row["created_at"],
+        expires_at=row["expires_at"],
+        consumed_at=row["consumed_at"],
+    )
+
+
+def _operation(row: dict) -> RecoveryOperation:
+    return RecoveryOperation(
+        id=row["id"].strip(),
+        grant_id=row["grant_id"].strip(),
+        status=RecoveryOperationStatus(str(row["status"]).capitalize()),
+        attempt_count=row["attempt_count"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+        expires_at=row["expires_at"],
+        lease_until=row["lease_until"],
+        last_error_code=row["last_error_code"],
+    )
+
+
+class PostgresRecoveryStore:
+    """Persistence adapter for the existing recovery_grants/operations schema.
+
+    conninfo is a libpq connection string. Connections are short-lived so this
+    adapter does not own a process-global pool and can be used by ASGI workers.
+    """
+
+    def __init__(self, conninfo: str):
+        if not isinstance(conninfo, str) or not conninfo.strip():
+            raise ValueError("conninfo must be a non-empty PostgreSQL connection string")
+        self._conninfo = conninfo
+
+    async def _connect(self):
+        return await AsyncConnection.connect(
+            self._conninfo, row_factory=dict_row, autocommit=False
+        )
+
+    async def verify_schema(self) -> None:
+        """Read-only compatibility check; never creates or alters tables."""
+        expected = {
+            "recovery_grants": {
+                "id", "identity_provider", "subject_id", "token_hash",
+                "requester_ip", "user_agent", "human_name", "created_at",
+                "expires_at", "consumed_at",
+            },
+            "recovery_operations": {
+                "id", "grant_id", "status", "attempt_count", "created_at",
+                "updated_at", "expires_at", "lease_until", "last_error_code",
+            },
+        }
+        async with await self._connect() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    """
+                    SELECT table_name, column_name, data_type
+                    FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name IN ('recovery_grants', 'recovery_operations')
+                    """
+                )
+                actual: dict[str, set[str]] = {}
+                types: dict[tuple[str, str], str] = {}
+                for row in await cur.fetchall():
+                    actual.setdefault(row["table_name"], set()).add(row["column_name"])
+                    types[(row["table_name"], row["column_name"])] = row["data_type"]
+        missing = {
+            table: sorted(columns - actual.get(table, set()))
+            for table, columns in expected.items()
+            if columns - actual.get(table, set())
+        }
+        if missing:
+            raise RecoveryStoreError(f"incompatible Recovery schema; missing columns: {missing}")
+        counter_type = types.get(("recovery_operations", "attempt_count"))
+        if counter_type != "bigint":
+            raise RecoveryStoreError(
+                "incompatible recovery_operations.attempt_count type: "
+                f"expected bigint after migration 0003, found {counter_type!r}"
+            )
+
+    async def insert_grant(self, grant: RecoveryGrant) -> RecoveryGrant:
+        """Persist a newly issued, unconsumed grant and return the database row."""
+        if not isinstance(grant, RecoveryGrant):
+            raise TypeError("grant must be a RecoveryGrant")
+        if grant.consumed_at is not None:
+            raise ValueError("new recovery grant must not already be consumed")
+        if grant.expires_at <= grant.created_at:
+            raise ValueError("grant expiry must be later than creation")
+        if not isinstance(grant.token_hash, bytes) or len(grant.token_hash) != 32:
+            raise ValueError("token_hash must contain exactly 32 bytes")
+
+        async with await self._connect() as conn:
+            async with conn.transaction():
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        """
+                        INSERT INTO public.recovery_grants
+                            (id, identity_provider, subject_id, token_hash,
+                             requester_ip, user_agent, human_name, created_at,
+                             expires_at, consumed_at)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, NULL)
+                        RETURNING id, identity_provider, subject_id, token_hash,
+                                  requester_ip, user_agent, human_name, created_at,
+                                  expires_at, consumed_at
+                        """,
+                        (
+                            grant.id, grant.identity_provider, grant.subject_id,
+                            grant.token_hash, grant.requester_ip, grant.user_agent,
+                            grant.human_name, grant.created_at, grant.expires_at,
+                        ),
+                    )
+                    return _grant(await cur.fetchone())
+
+    async def claim(self, token_hash: bytes) -> Optional[tuple[RecoveryGrant, RecoveryOperation]]:
+        """Consume a grant and create its operation in one transaction.
+
+        A failed insert rolls back consumption. Concurrent claims serialize on
+        the grant row; only one transaction can return the grant.
+        """
+        if not isinstance(token_hash, bytes) or len(token_hash) != 32:
+            raise ValueError("token_hash must contain exactly 32 bytes")
+        async with await self._connect() as conn:
+            async with conn.transaction():
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        """
+                        UPDATE public.recovery_grants
+                           SET consumed_at = statement_timestamp()
+                         WHERE token_hash = %s
+                           AND consumed_at IS NULL
+                           AND expires_at > statement_timestamp()
+                        RETURNING id, identity_provider, subject_id, token_hash,
+                                  requester_ip, user_agent, human_name, created_at,
+                                  expires_at, consumed_at
+                        """,
+                        (token_hash,),
+                    )
+                    row = await cur.fetchone()
+                    if row is None:
+                        return None
+                    grant = _grant(row)
+                    now = row["consumed_at"]
+                    if grant.expires_at <= now:
+                        return None
+                    operation = RecoveryOperation.new(grant.id, now, grant.expires_at)
+                    await cur.execute(
+                        """
+                        INSERT INTO public.recovery_operations
+                            (id, grant_id, status, attempt_count, created_at,
+                             updated_at, expires_at, lease_until, last_error_code)
+                        VALUES (%s, %s, 'claimed', 0, %s, %s, %s, NULL, NULL)
+                        RETURNING id, grant_id, status, attempt_count, created_at,
+                                  updated_at, expires_at, lease_until, last_error_code
+                        """,
+                        (
+                            operation.id, operation.grant_id, operation.created_at,
+                            operation.updated_at, operation.expires_at,
+                        ),
+                    )
+                    return grant, _operation(await cur.fetchone())
+
+    async def consume(self, token_hash: bytes) -> Optional[RecoveryGrant]:
+        """Compatibility method for RecoveryGrantStore; prefer claim()."""
+        if not isinstance(token_hash, bytes) or len(token_hash) != 32:
+            raise ValueError("token_hash must contain exactly 32 bytes")
+        async with await self._connect() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    """
+                    UPDATE public.recovery_grants
+                       SET consumed_at = statement_timestamp()
+                     WHERE token_hash = %s
+                       AND consumed_at IS NULL
+                       AND expires_at > statement_timestamp()
+                    RETURNING id, identity_provider, subject_id, token_hash,
+                              requester_ip, user_agent, human_name, created_at,
+                              expires_at, consumed_at
+                    """,
+                    (token_hash,),
+                )
+                row = await cur.fetchone()
+                return _grant(row) if row else None
+
+    async def get_grant_for_operation(self, operation_id: str) -> Optional[RecoveryGrant]:
+        """Load the consumed grant associated with a durable operation for retry workers."""
+        async with await self._connect() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    """
+                    SELECT g.id, g.identity_provider, g.subject_id, g.token_hash,
+                           g.requester_ip, g.user_agent, g.human_name,
+                           g.created_at, g.expires_at, g.consumed_at
+                      FROM public.recovery_grants AS g
+                      JOIN public.recovery_operations AS o ON o.grant_id = g.id
+                     WHERE o.id = %s
+                    """,
+                    (operation_id,),
+                )
+                row = await cur.fetchone()
+                return _grant(row) if row else None
+
+    async def get_operation(self, operation_id: str) -> Optional[RecoveryOperation]:
+        async with await self._connect() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    """
+                    SELECT id, grant_id, status, attempt_count, created_at,
+                           updated_at, expires_at, lease_until, last_error_code
+                    FROM public.recovery_operations WHERE id = %s
+                    """,
+                    (operation_id,),
+                )
+                row = await cur.fetchone()
+                return _operation(row) if row else None
+
+    async def begin_provisioning(
+        self, operation_id: str, lease_duration: timedelta
+    ) -> int:
+        expired = False
+        attempt = 0
+        async with await self._connect() as conn:
+----- /opt/moysrv-account-recovery/python/moysrv_recovery/protocol.py -----
+"""Versioned JSON contracts shared by Recovery, Joomla and MAS (Rust parity)."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from enum import Enum
+import re
+from uuid import UUID
+
+
+class ContractError(ValueError):
+    EMPTY_ISSUER = "EmptyIssuer"
+    EMPTY_SUBJECT = "EmptySubject"
+    ACCOUNT_LINK_NOT_ACTIVE = "AccountLinkNotActive"
+    INVALID_PHONE = "InvalidPhone"
+
+
+def _utc(value: datetime) -> datetime:
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("datetime must be timezone-aware")
+    return value.astimezone(timezone.utc)
+
+
+def _format_datetime(value: datetime) -> str:
+    """Match chrono DateTime<Utc> RFC3339 AutoSi output."""
+    value = _utc(value)
+    base = value.strftime("%Y-%m-%dT%H:%M:%S")
+    if value.microsecond:
+        fraction = f"{value.microsecond:06d}".rstrip("0")
+        base += "." + fraction
+    return base + "Z"
+
+
+def _parse_datetime(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return _utc(parsed)
+
+
+@dataclass(frozen=True)
+class MatrixIdentity:
+    issuer: str
+    subject: str
+
+    def validate(self) -> None:
+        if not self.issuer.strip():
+            raise ContractError(ContractError.EMPTY_ISSUER)
+        if not self.subject.strip():
+            raise ContractError(ContractError.EMPTY_SUBJECT)
+
+    def to_dict(self) -> dict:
+        return {"issuer": self.issuer, "subject": self.subject}
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "MatrixIdentity":
+        return cls(issuer=data["issuer"], subject=data["subject"])
+
+
+@dataclass(frozen=True)
+class AccountLinkLookupRequest:
+    identity: MatrixIdentity
+
+    def to_dict(self) -> dict:
+        return {"identity": self.identity.to_dict()}
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "AccountLinkLookupRequest":
+        return cls(MatrixIdentity.from_dict(data["identity"]))
+
+
+class AccountLinkStatus(str, Enum):
+    PENDING = "PENDING"
+    ACTIVE = "ACTIVE"
+    REVOKED = "REVOKED"
+
+
+@dataclass(frozen=True)
+class AccountLinkResponse:
+    link_id: UUID
+    identity: MatrixIdentity
+    status: AccountLinkStatus
+
+    def validate_for_recovery(self) -> None:
+        self.identity.validate()
+        if self.status is not AccountLinkStatus.ACTIVE:
+            raise ContractError(ContractError.ACCOUNT_LINK_NOT_ACTIVE)
+
+    def to_dict(self) -> dict:
+        return {"link_id": str(self.link_id), "identity": self.identity.to_dict(),
+                "status": self.status.value}
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "AccountLinkResponse":
+        return cls(UUID(data["link_id"]), MatrixIdentity.from_dict(data["identity"]),
+                   AccountLinkStatus(data["status"]))
+
+
+@dataclass(frozen=True)
+class VerifiedPhoneRequest:
+    link_id: UUID
+
+    def to_dict(self) -> dict:
+        return {"link_id": str(self.link_id)}
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "VerifiedPhoneRequest":
+        return cls(UUID(data["link_id"]))
+
+
+_E164 = re.compile(r"\+[1-9][0-9]{7,14}\Z", re.ASCII)
+
+
+@dataclass(frozen=True)
+class VerifiedPhoneResponse:
+    link_id: UUID
+    phone_e164: str
+    verified_at: datetime
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "verified_at", _utc(self.verified_at))
+
+    def validate(self) -> None:
+        if not _E164.fullmatch(self.phone_e164):
+            raise ContractError(ContractError.INVALID_PHONE)
+
+    def to_dict(self) -> dict:
+        return {"link_id": str(self.link_id), "phone_e164": self.phone_e164,
+                "verified_at": _format_datetime(self.verified_at)}
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "VerifiedPhoneResponse":
+        return cls(UUID(data["link_id"]), data["phone_e164"],
+                   _parse_datetime(data["verified_at"]))
+----- /opt/moysrv-account-recovery/python/README.md -----
+# MOYSRV Account Recovery — Python implementation
+
+The target implementation is Python 3.12+. Domain and protocol logic use the
+standard library; PostgreSQL persistence uses the pinned psycopg 3 driver in
+`requirements.txt`.
+
+The package contains:
+- versioned JSON protocol models and validation;
+- recovery grants and bearer-token hashing;
+- recovery operation state machine with leases, retries and stale-worker fencing;
+- abuse-protection domain models;
+- asynchronous coordinator interfaces for policy and provisioning;
+- an async PostgreSQL adapter for grant issuance, atomic grant claim + operation
+  creation, lease acquisition, fenced completion/retry/failure and expiry sweeping;
+- a PostgreSQL-backed abuse policy with durable event windows, explicit lock
+  creation/release and per-subject transaction serialization;
+- an HMAC-SHA256 fingerprint keyring for IP, E.164 phone and OIDC account
+  subjects, with explicit key versions and rotation support. Use `ip_subjects()`,
+  `phone_subjects()` and `account_subjects()` so old and active key versions
+  are presented together; retain old keys while their locks/events remain relevant.
+- a persistent recovery coordinator that evaluates abuse observations, atomically
+  claims grants with operation creation, acquires a fenced provisioning lease,
+  and persists retryable/failed/completed outcomes. Its authenticated internal
+  `resume(operation_id, requester)` path reloads the grant and retries using a
+  new fenced lease without requiring the original bearer token;
+- shared JSON fixtures and Python scenario tests.
+
+Install dependencies and run tests from this directory:
+
+```sh
+python3 -m pip install -r requirements.txt
+python3 -m unittest -v
+```
+
+`PostgresRecoveryStore.verify_schema()` is read-only. The adapter does not
+create tables or run migrations. Review and apply numbered SQL migrations
+separately before enabling the adapters against a database. Migration 0004 adds
+privacy-preserving abuse events and locks; it stores only 32-byte keyed
+fingerprints plus their key version, never raw IPs, phone numbers or account IDs.
+
+The existing Rust source remains untouched and is not part of the Python
+build or test pipeline.
+
+Not implemented yet: HTTP/service endpoints, Joomla/MAS integration, production
+Huawei SMS dispatch wiring. Abuse thresholds remain application configuration;
+the adapter does not invent default limits or automatically create locks when a
+limit is exceeded. A configured limit returns REQUIRE_ADDITIONAL_VERIFICATION;
+an active explicit lock returns DENY. `PersistentRecoveryCoordinator` is the workflow path for durable deployments;
+it requires the caller to supply keyed IP/phone/account fingerprints from `AbuseFingerprintKeyring` in
+`RecoveryRequester.abuse_subjects`. Use the `*_subjects()` methods, not the
+single-active-version convenience methods, during key rotation. Retain prior
+keys while their locks/events remain relevant. The keyring uses HMAC-SHA256
+with a minimum 32-byte server secret; raw identifiers are not persisted. The legacy `RecoveryCoordinator` remains for compatibility
+with the original grant-only protocol. The resume method must be exposed only through a trusted internal worker/queue;
+operation IDs must not be accepted as unauthenticated public retry credentials.
+
+
+Runtime configuration helpers are available in `moysrv_recovery.configuration`:
+- `parse_abuse_limits()` accepts an explicit JSON array of rules. Each rule
+  names an action, subject kind, maximum attempts and whole-second rolling
+  window. An empty array means no rolling thresholds; there are no implicit
+  defaults. Duplicate action/subject pairs and unknown fields are rejected.
+- `load_abuse_limits(path)` reads that non-secret configuration.
+- `parse_fingerprint_keyring()` parses versioned HMAC key material, while
+  `load_fingerprint_keyring(path)` reads it only from a regular, root-owned,
+  non-group/world-writable file without following symlinks. The key file format
+  is JSON: `{"active_version":2,"keys":{"1":"<64+ hex chars>","2":"<64+ hex chars>"}}`.
+  Keep prior key versions until every event and lock that references them has
+  expired or been deliberately retired. The service account needs read access;
+  a root-owned 0640 file with a dedicated service group is suitable; world permissions must be zero.
+- Do not commit real keys or put them in environment variables, logs, or
+  application source. Generate and install production keys separately during
+  deployment; this repository contains no secret material.
+
+
+The Joomla HMAC signer uses the same canonical message agreed for
+`RecoveryMachineAuth`: uppercase ASCII method, exact request URI, Unix
+timestamp, 64-character hexadecimal nonce, and lowercase SHA-256 hex of the
+raw request body, joined with LF characters; the HMAC-SHA256 result is lowercase
+hex. It emits the four `X-MOYSRV-*` authentication headers. PHP's verifier
+enforces a 60-second timestamp window and persists nonce hashes to reject
+replays. The Python signer now rejects non-ASCII methods before uppercasing,
+matching the PHP/Rust ASCII behavior. Its deterministic signature vector is
+covered by the Python test suite. Final byte-for-byte server verification still
+requires running that vector through the deployed PHP service source.
+
+
+The production `JoomlaHmacConfig.load()` path additionally requires a regular
+root-owned config file with no world permissions and no group write/execute;
+`root:dedicated-service-group 0640` is suitable. `from_file()` remains a
+parser/testing entry point and does not replace the production permission check.
+
+
+Use `requester_abuse_subjects(keyring, ip, phone_e164, identity_provider,
+subject_id)` when constructing a `RecoveryRequester`. It expands IP, E.164
+phone and case-sensitive OIDC account fingerprints across every retained key
+version, preventing callers from accidentally supplying only the active version.
+The raw identifiers are inputs to HMAC only; the returned objects contain
+fingerprint digests and key versions.
+
+
+The Joomla verifier source was checked against the Python signer contract:
+- key IDs are ASCII `[A-Za-z0-9_-]`, 1–32 characters;
+- the secret is hexadecimal and decodes to at least 32 bytes (not necessarily
+  exactly 32);
+- timestamp is 10–12 decimal digits;
+- nonce is exactly 64 hexadecimal characters. Joomla lowercases it before
+  signature verification and nonce hashing, so Python normalizes uppercase
+  input to lowercase before canonicalization;
+- method is uppercased, URI is signed exactly as received, and the raw body is
+  bound through its lowercase SHA-256 digest;
+- the signature is lowercase HMAC-SHA256 hex and the four header names match
+  the PHP verifier.
+
+The PHP side loads a PHP-returned array from
+`/etc/moysrv-account-recovery/joomla-hmac.php`. Python deliberately uses a
+separate plain key/value file at
+`/etc/moysrv-account-recovery/joomla-hmac.conf`; these are two representations
+of the same `key_id` and `secret_hex`, not interchangeable file formats.
+Both files must be provisioned from the same secret during deployment. Do not
+point Python at the PHP file or attempt to parse/execute PHP from Python.
+----- /opt/moysrv-account-recovery/python/requirements.txt -----
+psycopg==3.2.9
+
+
+========== PYTHON SERVICE AND ADAPTERS ==========
+/opt/moysrv-account-recovery/python/moysrv_recovery/__pycache__/joomla_hmac.cpython-314.pyc
+/opt/moysrv-account-recovery/python/moysrv_recovery/joomla_hmac.py
+
+
+========== JOOMLA RECOVERY CONTROLLER ==========
+----- /var/www/moysrvru/api/components/com_identitymanager/src/Controller/RecoveryController.php -----
+<?php
+/**
+ * MOYSRV Account Recovery API controller.
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+namespace Yann\Component\IdentityManager\Api\Controller;
+
+\defined('_JEXEC') or die;
+
+use Joomla\CMS\MVC\Controller\ApiController;
+use RuntimeException;
+use Yann\Component\IdentityManager\Administrator\Service\RecoveryMachineAuth;
+
+final class RecoveryController extends ApiController
+{
+    /**
+     * Account-link lookup.
+     *
+     * Machine authentication is enabled.
+     * The account-link operation remains intentionally unavailable.
+     */
+    public function lookupAccountLink(): void
+    {
+        RecoveryMachineAuth::verify();
+
+        throw new RuntimeException(
+            'MOYSRV Recovery account-link service is not configured.',
+            503
+        );
+    }
+
+    /**
+     * Verified phone lookup.
+     *
+     * Machine authentication is enabled.
+     * The verified-phone operation remains intentionally unavailable.
+     */
+    public function getVerifiedPhone(): void
+    {
+        RecoveryMachineAuth::verify();
+
+        throw new RuntimeException(
+            'MOYSRV Recovery verified-phone service is not configured.',
+            503
+        );
+    }
+}
+----- /var/www/moysrvru/administrator/components/com_identitymanager/src/Service/RecoveryMachineAuth.php -----
+<?php
+
+namespace Yann\Component\IdentityManager\Administrator\Service;
+
+\defined('_JEXEC') or die;
+
+use Joomla\CMS\Factory;
+use Joomla\Database\DatabaseInterface;
+use RuntimeException;
+use Throwable;
+
+final class RecoveryMachineAuth
+{
+    private const CONFIG_FILE = '/etc/moysrv-account-recovery/joomla-hmac.php';
+    private const MAX_CLOCK_SKEW = 60;
+
+    public static function verify(): void
+    {
+        if (!is_readable(self::CONFIG_FILE)) {
+            throw new RuntimeException('Recovery authentication unavailable.', 503);
+        }
+
+        $config = require self::CONFIG_FILE;
+
+        if (
+            !is_array($config)
+            || !isset($config['key_id'], $config['secret_hex'])
+            || !preg_match('/^[a-zA-Z0-9_-]{1,32}$/', (string) $config['key_id'])
+            || !preg_match('/^[a-f0-9]{64,}$/i', (string) $config['secret_hex'])
+        ) {
+            throw new RuntimeException('Recovery authentication misconfigured.', 503);
+        }
+
+        $keyId     = (string) ($_SERVER['HTTP_X_MOYSRV_KEY_ID'] ?? '');
+        $timestamp = (string) ($_SERVER['HTTP_X_MOYSRV_TIMESTAMP'] ?? '');
+        $nonce     = strtolower((string) ($_SERVER['HTTP_X_MOYSRV_NONCE'] ?? ''));
+        $signature = strtolower((string) ($_SERVER['HTTP_X_MOYSRV_SIGNATURE'] ?? ''));
+
+        if (
+            !hash_equals((string) $config['key_id'], $keyId)
+            || !preg_match('/^[0-9]{10,12}$/', $timestamp)
+            || !preg_match('/^[a-f0-9]{64}$/', $nonce)
+            || !preg_match('/^[a-f0-9]{64}$/', $signature)
+        ) {
+            throw new RuntimeException('Invalid Recovery authentication headers.', 401);
+        }
+
+        if (abs(time() - (int) $timestamp) > self::MAX_CLOCK_SKEW) {
+            throw new RuntimeException('Recovery request timestamp expired.', 401);
+        }
+
+        $secret = hex2bin((string) $config['secret_hex']);
+
+        if ($secret === false || strlen($secret) < 32) {
+            throw new RuntimeException('Recovery signing key invalid.', 503);
+        }
+
+        $method = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? ''));
+        $uri    = (string) ($_SERVER['REQUEST_URI'] ?? '');
+        $body   = file_get_contents('php://input');
+
+        if ($method === '' || $uri === '' || $body === false) {
+            throw new RuntimeException('Invalid Recovery request.', 400);
+        }
+
+        $canonical = implode("\n", [
+            $method,
+            $uri,
+            $timestamp,
+            $nonce,
+            hash('sha256', $body),
+        ]);
+
+        $expected = hash_hmac('sha256', $canonical, $secret);
+
+        if (!hash_equals($expected, $signature)) {
+            throw new RuntimeException('Invalid Recovery signature.', 401);
+        }
+
+        self::consumeNonce($keyId, $nonce);
+    }
+
+    private static function consumeNonce(string $keyId, string $nonce): void
+    {
+        try {
+            $db = Factory::getContainer()->get(DatabaseInterface::class);
+
+            $db->setQuery(
+                'DELETE FROM ' . $db->quoteName('#__moysrv_recovery_nonces')
+                . ' WHERE expires_at < UTC_TIMESTAMP()'
+            )->execute();
+
+            $query = $db->getQuery(true)
+                ->insert($db->quoteName('#__moysrv_recovery_nonces'))
+                ->columns([
+                    $db->quoteName('key_id'),
+                    $db->quoteName('nonce_hash'),
+                    $db->quoteName('expires_at'),
+                ])
+                ->values(implode(', ', [
+                    $db->quote($keyId),
+                    $db->quote(hash('sha256', $nonce)),
+                    'DATE_ADD(UTC_TIMESTAMP(), INTERVAL 120 SECOND)',
+                ]));
+
+            $db->setQuery($query)->execute();
+        } catch (Throwable $e) {
+            for ($current = $e; $current !== null; $current = $current->getPrevious()) {
+                if ((string) $current->getCode() === '23000') {
+                    throw new RuntimeException('Recovery nonce already used.', 401, $e);
+                }
+            }
+
+            throw new RuntimeException(
+                'Recovery replay protection unavailable.',
+                503,
+                $e
+            );
+        }
+    }
+}
+----- /var/www/moysrvru/plugins/webservices/moysrvrecovery/src/Extension/Moysrvrecovery.php -----
+<?php
+/**
+ * MOYSRV Account Recovery Web Services routes.
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+namespace MOYSRV\Plugin\WebServices\Moysrvrecovery\Extension;
+
+\defined('_JEXEC') or die;
+
+use Joomla\CMS\Event\Application\BeforeApiRouteEvent;
+use Joomla\CMS\Plugin\CMSPlugin;
+use Joomla\CMS\Router\ApiRouter;
+use Joomla\Event\SubscriberInterface;
+use Joomla\Router\Route;
+
+final class Moysrvrecovery extends CMSPlugin implements SubscriberInterface
+{
+    public static function getSubscribedEvents(): array
+    {
+        return [
+            'onBeforeApiRoute' => 'onBeforeApiRoute',
+        ];
+    }
+
+    public function onBeforeApiRoute(BeforeApiRouteEvent $event): void
+    {
+        $router = $event->getRouter();
+
+        $router->addRoutes([
+            new Route(
+                ['POST'],
+                'v1/moysrvrecovery/account-link/lookup',
+                'recovery.lookupAccountLink',
+                [],
+                [
+                    'component' => 'com_identitymanager',
+                    'public' => false,
+                ]
+            ),
+            new Route(
+                ['POST'],
+                'v1/moysrvrecovery/verified-phone',
+                'recovery.getVerifiedPhone',
+                [],
+                [
+                    'component' => 'com_identitymanager',
+                    'public' => false,
+                ]
+            ),
+        ]);
+    }
+}
+----- /var/www/moysrvru/plugins/webservices/moysrvrecovery/services/provider.php -----
+<?php
+/**
+ * MOYSRV Recovery Web Services plugin provider.
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+\defined('_JEXEC') or die;
+
+use Joomla\CMS\Extension\PluginInterface;
+use Joomla\CMS\Factory;
+use Joomla\CMS\Plugin\PluginHelper;
+use Joomla\DI\Container;
+use Joomla\DI\ServiceProviderInterface;
+use MOYSRV\Plugin\WebServices\Moysrvrecovery\Extension\Moysrvrecovery;
+
+return new class () implements ServiceProviderInterface {
+    public function register(Container $container): void
+    {
+        $container->set(
+            PluginInterface::class,
+            $container->lazy(Moysrvrecovery::class, function (Container $container) {
+                $plugin = new Moysrvrecovery(
+                    (array) PluginHelper::getPlugin('webservices', 'moysrvrecovery')
+                );
+                $plugin->setApplication(Factory::getApplication());
+
+                return $plugin;
+            })
+        );
+    }
+};
+
+
+========== JOOMLA IDENTITY AND PHONE IMPLEMENTATION ==========
+/var/www/moysrvru/administrator/components/com_identitymanager/src/Controller/ProviderController.php:75:            'issuer' => $input->getString('issuer'),
+/var/www/moysrvru/administrator/components/com_identitymanager/src/Controller/ProviderController.php:107:        foreach (['authorization_url', 'token_url', 'userinfo_url', 'jwks_url', 'issuer'] as $endpoint) {
+/var/www/moysrvru/administrator/components/com_identitymanager/src/Service/ProviderDefinitionService.php:100:            'issuer' => (string) ($definition['issuer'] ?? ''),
+/var/www/moysrvru/administrator/components/com_identitymanager/src/Service/ProviderDefinitionService.php:146:                'issuer' => '',
+/var/www/moysrvru/administrator/components/com_identitymanager/src/Service/JoomlaSetup.php:34:            'type' => 'oidc', 'issuer' => $base, 'authorization_url' => $endpoint . 'authorize',
+/var/www/moysrvru/administrator/components/com_identitymanager/src/Service/JoomlaSetup.php:44:        if ($provider->type !== 'oidc' || !$provider->issuer) { return null; }
+/var/www/moysrvru/administrator/components/com_identitymanager/src/Service/JoomlaSetup.php:45:        try { $expected = self::providerFields($provider->issuer); } catch (\RuntimeException $e) { return null; }
+/var/www/moysrvru/administrator/components/com_identitymanager/src/Service/JoomlaSetup.php:54:        return $expected['issuer'];
+/var/www/moysrvru/administrator/components/com_moysrv_sms/src/Transport/HuaweiSmsTransport.php:34:        string $helper = '/usr/local/bin/huawei-sms',
+/var/www/moysrvru/administrator/components/com_moysrv_sms/src/Administrator/Service/Diagnostics.php:16:    private const HELPER = '/usr/local/bin/huawei-sms';
+/var/www/moysrvru/administrator/components/com_moysrv_sms/src/Security/OtpChallengeService.php:376:                $phoneToRegister === null ? 'otp_verified' : 'phone_verified',
+/var/www/moysrvru/administrator/components/com_moysrv_sms/src/Service/Diagnostics.php:16:    private const HELPER = '/usr/local/bin/huawei-sms';
+
+
+========== MAS SERVICE AND VERSION ==========
+ActiveState=inactive
+SubState=dead
+WorkingDirectory=
+User=
+
+
+========== MAS API ROUTING / RECOVERY REFERENCES ==========
+/opt/mas/share/manifest.json:1080:  "_reset-cross-signing.index-D0T5HeQH.js": {
+/opt/mas/share/manifest.json:1081:    "file": "reset-cross-signing.index-D0T5HeQH.js",
+/opt/mas/share/manifest.json:1082:    "name": "reset-cross-signing.index",
+/opt/mas/share/manifest.json:1089:      "src/routes/reset-cross-signing.index.tsx?tsr-split=component"
+/opt/mas/share/manifest.json:1356:      "_reset-cross-signing.index-D0T5HeQH.js",
+/opt/mas/share/manifest.json:1367:      "src/routes/reset-cross-signing.tsx?tsr-split=errorComponent",
+/opt/mas/share/manifest.json:1368:      "src/routes/reset-cross-signing.tsx?tsr-split=component",
+/opt/mas/share/manifest.json:1370:      "src/routes/reset-cross-signing.cancelled.tsx?tsr-split=component",
+/opt/mas/share/manifest.json:1371:      "src/routes/reset-cross-signing.success.tsx?tsr-split=component",
+/opt/mas/share/manifest.json:1375:      "src/routes/password.recovery.index.tsx?tsr-split=component",
+/opt/mas/share/manifest.json:1863:  "src/routes/password.recovery.index.tsx?tsr-split=component": {
+/opt/mas/share/manifest.json:1864:    "file": "password.recovery.index-B2CWAZHv.js",
+/opt/mas/share/manifest.json:1865:    "name": "password.recovery.index",
+/opt/mas/share/manifest.json:1866:    "src": "src/routes/password.recovery.index.tsx?tsr-split=component",
+/opt/mas/share/manifest.json:1889:  "src/routes/reset-cross-signing.cancelled.tsx?tsr-split=component": {
+/opt/mas/share/manifest.json:1890:    "file": "reset-cross-signing.cancelled-CdVvEMhR.js",
+/opt/mas/share/manifest.json:1891:    "name": "reset-cross-signing.cancelled",
+/opt/mas/share/manifest.json:1892:    "src": "src/routes/reset-cross-signing.cancelled.tsx?tsr-split=component",
+/opt/mas/share/manifest.json:1903:  "src/routes/reset-cross-signing.index.tsx?tsr-split=component": {
+/opt/mas/share/manifest.json:1904:    "file": "reset-cross-signing.index-B0-vR4EW.js",
+/opt/mas/share/manifest.json:1905:    "name": "reset-cross-signing.index",
+/opt/mas/share/manifest.json:1906:    "src": "src/routes/reset-cross-signing.index.tsx?tsr-split=component",
+/opt/mas/share/manifest.json:1921:      "_reset-cross-signing.index-D0T5HeQH.js",
+/opt/mas/share/manifest.json:1926:  "src/routes/reset-cross-signing.success.tsx?tsr-split=component": {
+/opt/mas/share/manifest.json:1927:    "file": "reset-cross-signing.success-DrCmiFyX.js",
+/opt/mas/share/manifest.json:1928:    "name": "reset-cross-signing.success",
+/opt/mas/share/manifest.json:1929:    "src": "src/routes/reset-cross-signing.success.tsx?tsr-split=component",
+/opt/mas/share/manifest.json:1940:  "src/routes/reset-cross-signing.tsx?tsr-split=component": {
+/opt/mas/share/manifest.json:1941:    "file": "reset-cross-signing-2daDSjsT.js",
+/opt/mas/share/manifest.json:1942:    "name": "reset-cross-signing",
+/opt/mas/share/manifest.json:1943:    "src": "src/routes/reset-cross-signing.tsx?tsr-split=component",
+/opt/mas/share/manifest.json:1952:  "src/routes/reset-cross-signing.tsx?tsr-split=errorComponent": {
+/opt/mas/share/manifest.json:1953:    "file": "reset-cross-signing-laLwtkSp.js",
+/opt/mas/share/manifest.json:1954:    "name": "reset-cross-signing",
+/opt/mas/share/manifest.json:1955:    "src": "src/routes/reset-cross-signing.tsx?tsr-split=errorComponent",
+/opt/mas/share/assets/manifest.json:1080:  "_reset-cross-signing.index-D0T5HeQH.js": {
+/opt/mas/share/assets/manifest.json:1081:    "file": "reset-cross-signing.index-D0T5HeQH.js",
+/opt/mas/share/assets/manifest.json:1082:    "name": "reset-cross-signing.index",
+/opt/mas/share/assets/manifest.json:1089:      "src/routes/reset-cross-signing.index.tsx?tsr-split=component"
+/opt/mas/share/assets/manifest.json:1356:      "_reset-cross-signing.index-D0T5HeQH.js",
+/opt/mas/share/assets/manifest.json:1367:      "src/routes/reset-cross-signing.tsx?tsr-split=errorComponent",
+/opt/mas/share/assets/manifest.json:1368:      "src/routes/reset-cross-signing.tsx?tsr-split=component",
+/opt/mas/share/assets/manifest.json:1370:      "src/routes/reset-cross-signing.cancelled.tsx?tsr-split=component",
+/opt/mas/share/assets/manifest.json:1371:      "src/routes/reset-cross-signing.success.tsx?tsr-split=component",
+/opt/mas/share/assets/manifest.json:1375:      "src/routes/password.recovery.index.tsx?tsr-split=component",
+/opt/mas/share/assets/manifest.json:1863:  "src/routes/password.recovery.index.tsx?tsr-split=component": {
+/opt/mas/share/assets/manifest.json:1864:    "file": "password.recovery.index-B2CWAZHv.js",
+/opt/mas/share/assets/manifest.json:1865:    "name": "password.recovery.index",
+/opt/mas/share/assets/manifest.json:1866:    "src": "src/routes/password.recovery.index.tsx?tsr-split=component",
+/opt/mas/share/assets/manifest.json:1889:  "src/routes/reset-cross-signing.cancelled.tsx?tsr-split=component": {
+/opt/mas/share/assets/manifest.json:1890:    "file": "reset-cross-signing.cancelled-CdVvEMhR.js",
+/opt/mas/share/assets/manifest.json:1891:    "name": "reset-cross-signing.cancelled",
+/opt/mas/share/assets/manifest.json:1892:    "src": "src/routes/reset-cross-signing.cancelled.tsx?tsr-split=component",
+/opt/mas/share/assets/manifest.json:1903:  "src/routes/reset-cross-signing.index.tsx?tsr-split=component": {
+/opt/mas/share/assets/manifest.json:1904:    "file": "reset-cross-signing.index-B0-vR4EW.js",
+/opt/mas/share/assets/manifest.json:1905:    "name": "reset-cross-signing.index",
+/opt/mas/share/assets/manifest.json:1906:    "src": "src/routes/reset-cross-signing.index.tsx?tsr-split=component",
+/opt/mas/share/assets/manifest.json:1921:      "_reset-cross-signing.index-D0T5HeQH.js",
+/opt/mas/share/assets/manifest.json:1926:  "src/routes/reset-cross-signing.success.tsx?tsr-split=component": {
+/opt/mas/share/assets/manifest.json:1927:    "file": "reset-cross-signing.success-DrCmiFyX.js",
+/opt/mas/share/assets/manifest.json:1928:    "name": "reset-cross-signing.success",
+/opt/mas/share/assets/manifest.json:1929:    "src": "src/routes/reset-cross-signing.success.tsx?tsr-split=component",
+/opt/mas/share/assets/manifest.json:1940:  "src/routes/reset-cross-signing.tsx?tsr-split=component": {
+/opt/mas/share/assets/manifest.json:1941:    "file": "reset-cross-signing-2daDSjsT.js",
+/opt/mas/share/assets/manifest.json:1942:    "name": "reset-cross-signing",
+/opt/mas/share/assets/manifest.json:1943:    "src": "src/routes/reset-cross-signing.tsx?tsr-split=component",
+/opt/mas/share/assets/manifest.json:1952:  "src/routes/reset-cross-signing.tsx?tsr-split=errorComponent": {
+/opt/mas/share/assets/manifest.json:1953:    "file": "reset-cross-signing-laLwtkSp.js",
+/opt/mas/share/assets/manifest.json:1954:    "name": "reset-cross-signing",
+/opt/mas/share/assets/manifest.json:1955:    "src": "src/routes/reset-cross-signing.tsx?tsr-split=errorComponent",
+/opt/mas/share/translations/fi.json:15:    "technical_description": "OpenID Connect -metatietoasiakirja: <a class=\"cpd-link\" data-kind=\"primary\" href=\"%(discovery_url)s\">%(discovery_url)s</a>"
+/opt/mas/share/translations/fi.json:115:      "recovery": {
+/opt/mas/share/translations/fi.json:186:    "recovery": {
+/opt/mas/share/translations/nb-NO.json:15:    "technical_description": "OpenID Connect oppdagelsesdokument: <a class=\"cpd-link\" data-kind=\"primary\" href=\"%(discovery_url)s\">%(discovery_url)s</a>"
+/opt/mas/share/translations/nb-NO.json:105:      "recovery": {
+/opt/mas/share/translations/nb-NO.json:171:    "recovery": {
+/opt/mas/share/translations/tr.json:15:    "technical_description": "OpenID Connect keşif belgesi: <a class=\"cpd-link\" data-kind=\"primary\" href=\"%(discovery_url)s\">%(discovery_url)s</a>"
+/opt/mas/share/translations/tr.json:114:      "recovery": {
+/opt/mas/share/translations/tr.json:184:    "recovery": {
+/opt/mas/share/translations/fr.json:15:    "technical_description": "Document de découverte OpenID Connect : <a class=\"cpd-link\" data-kind=\"primary\" href=\"%(discovery_url)s\">%(discovery_url)s</a>"
+/opt/mas/share/translations/fr.json:115:      "recovery": {
+/opt/mas/share/translations/fr.json:186:    "recovery": {
+/opt/mas/share/translations/cs.json:15:    "technical_description": "Dokument o zjišťování služby OpenID Connect: <a class=\"cpd-link\" data-kind=\"primary\" href=\"%(discovery_url)s\">%(discovery_url)s</a>"
+/opt/mas/share/translations/cs.json:115:      "recovery": {
+/opt/mas/share/translations/cs.json:186:    "recovery": {
+/opt/mas/share/translations/sk.json:13:    "technical_description": "Dokument zisťovania OpenID Connect: <a class=\"cpd-link\" data-kind=\"primary\" href=\"%(discovery_url)s\">%(discovery_url)s</a>"
+/opt/mas/share/translations/sk.json:76:    "recovery": {
+/opt/mas/share/translations/sv.json:15:    "technical_description": "Dokument för OpenID Connect-identifiering: <a class=\"cpd-link\" data-kind=\"primary\" href=\"%(discovery_url)s\">%(discovery_url)s</a>"
+/opt/mas/share/translations/sv.json:83:      "recovery": {
+/opt/mas/share/translations/sv.json:140:    "recovery": {
+/opt/mas/share/translations/ru.json:15:    "technical_description": "OpenID Connect документ обнаружения: <a class=\"cpd-link\" data-kind=\"primary\" href=\"%(discovery_url)s\"> %(discovery_url)s </a>"
+/opt/mas/share/translations/ru.json:105:      "recovery": {
+/opt/mas/share/translations/ru.json:171:    "recovery": {
+/opt/mas/share/translations/pt.json:15:    "technical_description": "Documento de descoberta do OpenID Connect: <a class=\"cpd-link\" data-kind=\"primary\" href=\"%(discovery_url)s\">%(discovery_url)s</a>"
+/opt/mas/share/translations/pt.json:99:      "recovery": {
+/opt/mas/share/translations/pt.json:162:    "recovery": {
+/opt/mas/share/translations/da.json:15:    "technical_description": "OpenID Connect opdagelsesdokument: <a class=\"cpd-link\" data-kind=\"primary\" href=\"%(discovery_url)s\">%(discovery_url)s</a>"
+/opt/mas/share/translations/da.json:99:      "recovery": {
+/opt/mas/share/translations/da.json:162:    "recovery": {
+/opt/mas/share/translations/pl.json:15:    "technical_description": "Dokument odkrywania OpenID Connect:<a class=\"cpd-link\" data-kind=\"primary\" href=\"%(discovery_url)s\">%(discovery_url)s</a>"
+/opt/mas/share/translations/pl.json:115:      "recovery": {
+/opt/mas/share/translations/pl.json:187:    "recovery": {
+/opt/mas/share/translations/en.json:5:      "context": "pages/recovery/disabled.html:22:32-48"
+/opt/mas/share/translations/en.json:13:      "context": "form_post.html:26:28-48, pages/consent.html:71:28-48, pages/device_link.html:54:28-48, pages/login.html:68:30-50, pages/reauth.html:32:28-48, pages/recovery/start.html:38:26-46, pages/register/password.html:78:26-46, pages/register/steps/display_name.html:43:28-48, pages/register/steps/registration_token.html:41:28-48, pages/register/steps/verify_email.html:51:26-46, pages/sso.html:52:28-48"
+/opt/mas/share/translations/en.json:33:      "context": "pages/recovery/consumed.html:22:32-54, pages/recovery/expired.html:30:32-54, pages/register/steps/email_in_use.html:28:32-54"
+/opt/mas/share/translations/en.json:47:    "technical_description": "OpenID Connect discovery document: <a class=\"cpd-link\" data-kind=\"primary\" href=\"%(discovery_url)s\">%(discovery_url)s</a>",
+/opt/mas/share/translations/en.json:82:      "context": "pages/recovery/start.html:34:33-58, pages/register/password.html:41:35-60, pages/upstream_oauth2/do_register.html:115:37-62"
+/opt/mas/share/translations/en.json:327:      "recovery": {
+/opt/mas/share/translations/en.json:330:          "context": "emails/recovery.html:28:7-44"
+/opt/mas/share/translations/en.json:334:          "context": "emails/recovery.html:45:49-83, emails/recovery.txt:12:3-37"
+/opt/mas/share/translations/en.json:338:          "context": "emails/recovery.html:43:9-53"
+/opt/mas/share/translations/en.json:342:          "context": "emails/recovery.html:45:9-42"
+/opt/mas/share/translations/en.json:346:          "context": "emails/recovery.html:26:7-74, emails/recovery.txt:10:3-70"
+/opt/mas/share/translations/en.json:350:          "context": "emails/recovery.subject:14:3-46"
+/opt/mas/share/translations/en.json:354:          "context": "emails/recovery.html:50:7-46, emails/recovery.txt:16:3-42"
+/opt/mas/share/translations/en.json:414:        "context": "components/errors.html:15:7-42, pages/recovery/progress.html:26:11-46"
+/opt/mas/share/translations/en.json:474:        "description": "On the login page, link to the account recovery process"
+/opt/mas/share/translations/en.json:587:    "recovery": {
+/opt/mas/share/translations/en.json:591:          "context": "pages/recovery/consumed.html:19:25-63",
+/opt/mas/share/translations/en.json:592:          "description": "Description on the error page shown when a user tries to use a recovery link that has already been used"
+/opt/mas/share/translations/en.json:596:          "context": "pages/recovery/consumed.html:18:27-61",
+/opt/mas/share/translations/en.json:597:          "description": "Title on the error page shown when a user tries to use a recovery link that has already been used"
+/opt/mas/share/translations/en.json:603:          "context": "pages/recovery/disabled.html:19:25-63"
+/opt/mas/share/translations/en.json:605:        "heading": "Account recovery is disabled",
+/opt/mas/share/translations/en.json:607:          "context": "pages/recovery/disabled.html:18:27-61"
+/opt/mas/share/translations/en.json:613:          "context": "pages/recovery/expired.html:19:46-104",
+/opt/mas/share/translations/en.json:614:          "description": "Description on the page shown when a user tries to use an expired recovery link"
+/opt/mas/share/translations/en.json:618:          "context": "pages/recovery/expired.html:18:27-60",
+/opt/mas/share/translations/en.json:619:          "description": "Title on the page shown when a user tries to use an expired recovery link"
+/opt/mas/share/translations/en.json:623:          "context": "pages/recovery/expired.html:27:28-66"
+/opt/mas/share/translations/en.json:629:          "context": "pages/recovery/finish.html:41:33-65",
+/opt/mas/share/translations/en.json:634:          "context": "pages/recovery/finish.html:19:25-61",
+/opt/mas/share/translations/en.json:635:          "description": "Description for the final password recovery page"
+/opt/mas/share/translations/en.json:639:          "context": "pages/recovery/finish.html:18:27-59",
+/opt/mas/share/translations/en.json:640:          "description": "Heading for the final password recovery page"
+/opt/mas/share/translations/en.json:644:          "context": "pages/recovery/finish.html:37:33-61",
+/opt/mas/share/translations/en.json:649:          "context": "pages/recovery/finish.html:45:26-68",
+/opt/mas/share/translations/en.json:656:          "context": "pages/recovery/progress.html:35:33-72",
+/opt/mas/share/translations/en.json:657:          "description": "Button to change the email address for the password recovery link"
+/opt/mas/share/translations/en.json:661:          "context": "pages/recovery/progress.html:19:46-105",
+/opt/mas/share/translations/en.json:662:          "description": "The description of the password recovery page, informing the user that an email has been sent to reset their password"
+/opt/mas/share/translations/en.json:666:          "context": "pages/recovery/progress.html:18:27-61",
+/opt/mas/share/translations/en.json:667:          "description": "The title of the password recovery page, informing the user that an email has been sent to reset their password"
+/opt/mas/share/translations/en.json:671:          "context": "pages/recovery/progress.html:32:36-75",
+/opt/mas/share/translations/en.json:672:          "description": "Button to resend the email with the password recovery link"
+/opt/mas/share/translations/en.json:678:          "context": "pages/recovery/start.html:19:25-60",
+/opt/mas/share/translations/en.json:679:          "description": "The description of the page to initiate an account recovery"
+/opt/mas/share/translations/en.json:683:          "context": "pages/recovery/start.html:18:27-58",
+/opt/mas/share/translations/en.json:684:          "description": "The title of the page to initiate an account recovery"
+/opt/mas/share/translations/en.json:764:        "description": "Displayed when the 'openid' scope is requested"
+/opt/mas/share/translations/zh-Hans.json:15:    "technical_description": "OpenID Connect 发现文档： <a class=\"cpd-link\" data-kind=\"primary\" href=\"%(discovery_url)s\">%(discovery_url)s</a>"
+/opt/mas/share/translations/zh-Hans.json:115:      "recovery": {
+/opt/mas/share/translations/zh-Hans.json:186:    "recovery": {
+/opt/mas/share/translations/de.json:15:    "technical_description": "OpenID Connect discovery document: <a class=\"cpd-link\" data-kind=\"primary\" href=\"%(discovery_url)s\">%(discovery_url)s</a>"
+/opt/mas/share/translations/de.json:115:      "recovery": {
+/opt/mas/share/translations/de.json:186:    "recovery": {
+/opt/mas/share/translations/et.json:15:    "technical_description": "OpenID Connect teenuse tuvastusdokument: <a class=\"cpd-link\" data-kind=\"primary\" href=\"%(discovery_url)s\">%(discovery_url)s</a>"
+/opt/mas/share/translations/et.json:115:      "recovery": {
+/opt/mas/share/translations/et.json:186:    "recovery": {
+/opt/mas/share/translations/uz.json:15:    "technical_description": "OpenID Connect kashfiyot hujjati:<a class=\"cpd-link\" data-kind=\"primary\" href=\"%(discovery_url)s\">%(discovery_url)s</a>"
+/opt/mas/share/translations/uz.json:115:      "recovery": {
+/opt/mas/share/translations/uz.json:186:    "recovery": {
+/opt/mas/share/translations/hu.json:15:    "technical_description": "OpenID Connect felfedezési dokumentum: <a class=\"cpd-link\" data-kind=\"primary\" href=\"%(discovery_url)s\">%(discovery_url)s</a>"
+/opt/mas/share/translations/hu.json:115:      "recovery": {
+/opt/mas/share/translations/hu.json:186:    "recovery": {
+/opt/mas/share/translations/uk.json:15:    "technical_description": "Документ виявлення OpenID Connect: \n<a class=\"cpd-link\" data-kind=\"primary\" href=\"%(discovery_url)s\">\n%(discovery_url)s\n</a>"
+/opt/mas/share/translations/uk.json:115:      "recovery": {
+/opt/mas/share/translations/uk.json:195:    "recovery": {
+/opt/mas/share/translations/pt-BR.json:63:    "recovery": {
+
+
+========== PYTHON RUNTIME ==========
+Python 3.14.4
+Python 3.14.4
+Name: psycopg
+Version: 3.2.9
+Summary: PostgreSQL database adapter for Python
+Home-page: https://psycopg.org/psycopg3/
+Author: Daniele Varrazzo
+Author-email: daniele.varrazzo@gmail.com
+License: GNU Lesser General Public License v3 (LGPLv3)
+Location: /opt/moysrv-account-recovery/python/venv/lib/python3.14/site-packages
+Requires:
+Required-by:
+
+
+========== RECOVERY DATABASE SCHEMA ==========
+      table_name
+-----------------------
+ recovery_abuse_events
+ recovery_abuse_locks
+ recovery_grants
+ recovery_operations
+(4 rows)
+
+
+
+========== RECOVERY CONFIG FILE METADATA ONLY ==========
+MISSING: /etc/moysrv-account-recovery/joomla-hmac.conf
+/etc/moysrv-account-recovery/joomla-hmac.php owner=root group=www-data mode=640 type=regular file
+
+
+========== END ==========
+johnyxsrv@mail:/opt/moysrv-account-recovery/python$
