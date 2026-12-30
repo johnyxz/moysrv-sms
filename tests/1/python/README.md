@@ -1,6 +1,14 @@
-# MOYSRV Recovery Python port
+# MOYSRV Account Recovery — Python implementation
 
-Python standard-library implementation of the Rust `recovery-protocol` and `recovery-core` crates. The Rust sources under `tests/1/crates/` remain unchanged.
+The target implementation is Python 3.12 using only the standard library.
+
+The package currently contains:
+- versioned JSON protocol models and validation;
+- recovery grants and bearer-token hashing;
+- recovery operation state machine with leases, retries and stale-worker fencing;
+- abuse-protection domain models;
+- asynchronous coordinator interfaces for storage, policy and provisioning;
+- shared JSON fixtures and Python-only scenario tests.
 
 Run from this directory:
 
@@ -8,4 +16,6 @@ Run from this directory:
 python3 -m unittest -v
 ```
 
-The port preserves the v1 JSON field names, uppercase account-link status values, E.164 validation, SHA-256 bearer-token lookup, grant consumption contract, operation state machine with lease/fencing attempts, and abuse-protection domain models. Storage, HTTP/service wiring, Joomla/MAS connectors and Huawei transport are intentionally outside this step.
+The Python package is the implementation being developed. The existing Rust code is not part of the Python test or build pipeline.
+
+Not implemented yet: persistent storage adapters, HTTP/service endpoints, Joomla/MAS integration and production Huawei SMS dispatch wiring.
