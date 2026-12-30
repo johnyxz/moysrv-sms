@@ -120,10 +120,10 @@ class PostgresRecoveryStore:
                     await cur.execute(
                         """
                         UPDATE public.recovery_grants
-                           SET consumed_at = clock_timestamp()
+                           SET consumed_at = statement_timestamp()
                          WHERE token_hash = %s
                            AND consumed_at IS NULL
-                           AND expires_at > clock_timestamp()
+                           AND expires_at > statement_timestamp()
                         RETURNING id, identity_provider, subject_id, token_hash,
                                   requester_ip, user_agent, human_name, created_at,
                                   expires_at, consumed_at
@@ -163,10 +163,10 @@ class PostgresRecoveryStore:
                 await cur.execute(
                     """
                     UPDATE public.recovery_grants
-                       SET consumed_at = clock_timestamp()
+                       SET consumed_at = statement_timestamp()
                      WHERE token_hash = %s
                        AND consumed_at IS NULL
-                       AND expires_at > clock_timestamp()
+                       AND expires_at > statement_timestamp()
                     RETURNING id, identity_provider, subject_id, token_hash,
                               requester_ip, user_agent, human_name, created_at,
                               expires_at, consumed_at
@@ -193,24 +193,41 @@ class PostgresRecoveryStore:
     async def begin_provisioning(
         self, operation_id: str, lease_duration: timedelta
     ) -> int:
+        expired = False
+        attempt = 0
         async with await self._connect() as conn:
             async with conn.transaction():
                 async with conn.cursor() as cur:
                     row = await self._lock_operation(cur, operation_id)
                     op = _operation(row)
                     now = await self._database_now(cur)
-                    attempt = op.begin_provisioning(now, lease_duration)
-                    await cur.execute(
-                        """
-                        UPDATE public.recovery_operations
-                           SET status = 'provisioning', attempt_count = %s,
-                               updated_at = %s, lease_until = %s,
-                               last_error_code = NULL
-                         WHERE id = %s
-                        """,
-                        (op.attempt_count, op.updated_at, op.lease_until, operation_id),
-                    )
-                    return attempt
+                    if now >= op.expires_at:
+                        op.expire(now)
+                        await cur.execute(
+                            """
+                            UPDATE public.recovery_operations
+                               SET status = 'expired', updated_at = %s,
+                                   lease_until = NULL
+                             WHERE id = %s
+                            """,
+                            (now, operation_id),
+                        )
+                        expired = True
+                    else:
+                        attempt = op.begin_provisioning(now, lease_duration)
+                        await cur.execute(
+                            """
+                            UPDATE public.recovery_operations
+                               SET status = 'provisioning', attempt_count = %s,
+                                   updated_at = %s, lease_until = %s,
+                                   last_error_code = NULL
+                             WHERE id = %s
+                            """,
+                            (op.attempt_count, op.updated_at, op.lease_until, operation_id),
+                        )
+        if expired:
+            raise OperationTransitionError(OperationTransitionError.EXPIRED)
+        return attempt
 
     async def mark_retryable(self, operation_id: str, attempt: int, error_code: str) -> None:
         await self._finish_attempt(operation_id, attempt, "retryable", error_code)
@@ -226,27 +243,43 @@ class PostgresRecoveryStore:
     ) -> None:
         if target not in {"retryable", "failed", "completed"}:
             raise ValueError("invalid terminal transition")
+        expired = False
         async with await self._connect() as conn:
             async with conn.transaction():
                 async with conn.cursor() as cur:
                     row = await self._lock_operation(cur, operation_id)
                     op = _operation(row)
                     now = await self._database_now(cur)
-                    if target == "retryable":
-                        op.mark_retryable(now, attempt, error_code or "unknown")
-                    elif target == "failed":
-                        op.mark_failed(now, attempt, error_code or "unknown")
+                    if now >= op.expires_at:
+                        op.expire(now)
+                        await cur.execute(
+                            """
+                            UPDATE public.recovery_operations
+                               SET status = 'expired', updated_at = %s,
+                                   lease_until = NULL
+                             WHERE id = %s
+                            """,
+                            (now, operation_id),
+                        )
+                        expired = True
                     else:
-                        op.mark_completed(now, attempt)
-                    await cur.execute(
-                        """
-                        UPDATE public.recovery_operations
-                           SET status = %s, updated_at = %s, lease_until = NULL,
-                               last_error_code = %s
-                         WHERE id = %s
-                        """,
-                        (target, op.updated_at, op.last_error_code, operation_id),
-                    )
+                        if target == "retryable":
+                            op.mark_retryable(now, attempt, error_code or "unknown")
+                        elif target == "failed":
+                            op.mark_failed(now, attempt, error_code or "unknown")
+                        else:
+                            op.mark_completed(now, attempt)
+                        await cur.execute(
+                            """
+                            UPDATE public.recovery_operations
+                               SET status = %s, updated_at = %s, lease_until = NULL,
+                                   last_error_code = %s
+                             WHERE id = %s
+                            """,
+                            (target, op.updated_at, op.last_error_code, operation_id),
+                        )
+        if expired:
+            raise OperationTransitionError(OperationTransitionError.EXPIRED)
 
     async def expire_due_operations(self, limit: int = 100) -> int:
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 10000:
@@ -260,14 +293,14 @@ class PostgresRecoveryStore:
                             SELECT id
                               FROM public.recovery_operations
                              WHERE status NOT IN ('completed', 'failed', 'expired')
-                               AND expires_at <= clock_timestamp()
+                               AND expires_at <= statement_timestamp()
                              ORDER BY expires_at
                              FOR UPDATE SKIP LOCKED
                              LIMIT %s
                         )
                         UPDATE public.recovery_operations AS op
                            SET status = 'expired',
-                               updated_at = clock_timestamp(),
+                               updated_at = statement_timestamp(),
                                lease_until = NULL
                           FROM due
                          WHERE op.id = due.id
@@ -293,5 +326,5 @@ class PostgresRecoveryStore:
         return row
 
     async def _database_now(self, cur) -> datetime:
-        await cur.execute("SELECT clock_timestamp() AS now")
+        await cur.execute("SELECT statement_timestamp() AS now")
         return (await cur.fetchone())["now"].astimezone(timezone.utc)
