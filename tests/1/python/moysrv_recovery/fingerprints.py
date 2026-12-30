@@ -125,4 +125,27 @@ class AbuseFingerprintKeyring:
         )
 
 
-__all__ = ["AbuseFingerprintError", "AbuseFingerprintKeyring"]
+def requester_abuse_subjects(
+    keyring: AbuseFingerprintKeyring,
+    ip: str | ipaddress.IPv4Address | ipaddress.IPv6Address,
+    phone_e164: str,
+    identity_provider: str,
+    subject_id: str,
+) -> tuple[AbuseSubject, ...]:
+    """Build the complete IP/phone/account subject set for a recovery request.
+
+    All identifiers are converted to versioned keyed fingerprints before they
+    enter the coordinator; raw phone/account identifiers are never persisted
+    in the abuse event or lock tables.
+    """
+    if not isinstance(keyring, AbuseFingerprintKeyring):
+        raise AbuseFingerprintError("a configured fingerprint keyring is required")
+    return (
+        keyring.ip_subjects(ip)
+        + keyring.phone_subjects(phone_e164)
+        + keyring.account_subjects(identity_provider, subject_id)
+    )
+
+
+
+__all__ = ["AbuseFingerprintError", "AbuseFingerprintKeyring", "requester_abuse_subjects"]
