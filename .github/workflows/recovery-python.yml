@@ -10,6 +10,7 @@ on:
   pull_request:
     paths:
       - "tests/1/python/**"
+      - "tests/1/migrations/**"
       - ".github/workflows/recovery-python.yml"
   workflow_dispatch:
 
@@ -54,6 +55,7 @@ jobs:
           psql -h localhost -U postgres -d recovery_test -v ON_ERROR_STOP=1 -f tests/1/migrations/0001_recovery_grants.sql
           psql -h localhost -U postgres -d recovery_test -v ON_ERROR_STOP=1 -f tests/1/migrations/0002_recovery_operations.sql
           psql -h localhost -U postgres -d recovery_test -v ON_ERROR_STOP=1 -f tests/1/migrations/0003_recovery_attempt_count_bigint.sql
+          psql -h localhost -U postgres -d recovery_test -v ON_ERROR_STOP=1 -f tests/1/migrations/0004_recovery_abuse_persistence.sql
       - name: Compile
         working-directory: source/tests/1/python
         run: python -m compileall -q moysrv_recovery test_recovery.py test_postgres.py
