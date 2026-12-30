@@ -516,6 +516,10 @@ class PersistentRecoveryCoordinator:
             AbuseObservation(AbuseAction.RECOVERY_REQUEST, subjects, utc_now())
         )
         self._enforce_abuse_evaluation(request_evaluation)
+        claim_evaluation = await self._abuse_policy.evaluate(
+            AbuseObservation(AbuseAction.GRANT_CLAIM, subjects, utc_now())
+        )
+        self._enforce_abuse_evaluation(claim_evaluation)
 
         claimed = await self._store.claim(token_hash)
         if claimed is None:
@@ -530,11 +534,7 @@ class PersistentRecoveryCoordinator:
         attempt = await self._store.begin_provisioning(
             operation.id, self._lease_duration
         )
-        claim_evaluation = await self._abuse_policy.evaluate(
-            AbuseObservation(AbuseAction.GRANT_CLAIM, subjects, utc_now())
-        )
         try:
-            self._enforce_abuse_evaluation(claim_evaluation)
             await self._policy.check(
                 grant.identity_provider, grant.subject_id, requester
             )
