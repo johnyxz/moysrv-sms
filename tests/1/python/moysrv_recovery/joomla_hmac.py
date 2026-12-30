@@ -109,7 +109,7 @@ class JoomlaHmacConfig:
         if not isinstance(method, str) or not method or not method.isascii():
             raise JoomlaHmacError("invalid HTTP method")
         normalized_method = method.upper()
-        if not all(char.isupper() or char == "-" for char in normalized_method):
+        if not all(33 <= ord(char) <= 126 for char in normalized_method):
             raise JoomlaHmacError("invalid HTTP method")
         if (not isinstance(request_uri, str) or not request_uri
                 or "\r" in request_uri or "\n" in request_uri):
