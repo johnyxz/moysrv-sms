@@ -21,7 +21,7 @@ class RecoveryConfigError(ValueError):
     """Invalid or insecure recovery runtime configuration."""
 
 
-_HEX = re.compile(r"(?:[0-9a-fA-F]{2})+\\Z", re.ASCII)
+_HEX = re.compile(r"(?:[0-9a-fA-F]{2})+\Z", re.ASCII)
 _ACTIONS = {item.value: item for item in AbuseAction}
 _KINDS = {item.value: item for item in AbuseSubjectKind}
 
