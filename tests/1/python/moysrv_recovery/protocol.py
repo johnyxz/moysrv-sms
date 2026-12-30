@@ -114,7 +114,7 @@ class VerifiedPhoneResponse:
 
     def to_dict(self) -> dict:
         return {"link_id": str(self.link_id), "phone_e164": self.phone_e164,
-                "verified_at": self.verified_at.isoformat().replace("+00:00", "Z")}
+                "verified_at": self.verified_at.isoformat()}
 
     @classmethod
     def from_dict(cls, data: dict) -> "VerifiedPhoneResponse":
