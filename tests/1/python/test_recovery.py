@@ -519,6 +519,64 @@ class PersistentCoordinatorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(err.exception.code, "abuse_fingerprints_required")
 
 
+    async def test_resume_retries_without_original_bearer_token(self):
+        grant, operation, requester = self._fixtures()
+
+        class Store:
+            calls = []
+            async def get_grant_for_operation(self, operation_id):
+                self.calls.append(("load_grant", operation_id))
+                return grant
+            async def begin_provisioning(self, operation_id, lease_duration):
+                self.calls.append(("begin", operation_id))
+                return 2
+            async def mark_completed(self, operation_id, attempt):
+                self.calls.append(("completed", operation_id, attempt))
+            async def mark_retryable(self, *args):
+                self.calls.append(("retryable", *args))
+            async def mark_failed(self, *args):
+                self.calls.append(("failed", *args))
+
+        class Abuse:
+            async def evaluate(self, observation):
+                return AbuseEvaluation.allow()
+        class Policy:
+            async def check(self, *args): pass
+        class Provisioner:
+            async def provision(self, *args):
+                self.called = True
+
+        store, provisioner = Store(), Provisioner()
+        receipt = await PersistentRecoveryCoordinator(
+            store, Abuse(), Policy(), provisioner
+        ).resume(operation.id, requester)
+        self.assertEqual(receipt.grant_id, grant.id)
+        self.assertEqual(
+            [call[0] for call in store.calls],
+            ["load_grant", "begin", "completed"],
+        )
+        self.assertTrue(provisioner.called)
+
+    async def test_resume_rejects_missing_or_expired_grant_before_lease(self):
+        grant, operation, requester = self._fixtures()
+        class Store:
+            begin_called = False
+            async def get_grant_for_operation(self, operation_id): return None
+            async def begin_provisioning(self, *args):
+                self.begin_called = True
+                return 1
+        class Noop:
+            async def check(self, *args): pass
+            async def provision(self, *args): pass
+        store = Store()
+        with self.assertRaises(RecoveryError) as err:
+            await PersistentRecoveryCoordinator(
+                store, Noop(), Noop(), Noop()
+            ).resume(operation.id, requester)
+        self.assertEqual(err.exception.code, "invalid_operation")
+        self.assertFalse(store.begin_called)
+
+
 class SharedCoreScenarioTests(unittest.TestCase):
     def test_shared_operation_scenarios(self):
         fixture_path = Path(__file__).parents[1] / "fixtures" / "core-scenarios-v1.json"
