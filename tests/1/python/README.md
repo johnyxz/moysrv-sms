@@ -15,7 +15,9 @@ The package contains:
 - a PostgreSQL-backed abuse policy with durable event windows, explicit lock
   creation/release and per-subject transaction serialization;
 - an HMAC-SHA256 fingerprint keyring for IP, E.164 phone and OIDC account
-  subjects, with explicit key versions and rotation support;
+  subjects, with explicit key versions and rotation support. Use `ip_subjects()`,
+  `phone_subjects()` and `account_subjects()` so old and active key versions
+  are presented together; retain old keys while their locks/events remain relevant.
 - a persistent recovery coordinator that evaluates abuse observations, atomically
   claims grants with operation creation, acquires a fenced provisioning lease,
   and persists retryable/failed/completed outcomes. Its authenticated internal
@@ -45,7 +47,9 @@ the adapter does not invent default limits or automatically create locks when a
 limit is exceeded. A configured limit returns REQUIRE_ADDITIONAL_VERIFICATION;
 an active explicit lock returns DENY. `PersistentRecoveryCoordinator` is the workflow path for durable deployments;
 it requires the caller to supply keyed IP/phone/account fingerprints from `AbuseFingerprintKeyring` in
-`RecoveryRequester.abuse_subjects`. The keyring uses HMAC-SHA256 with a minimum
-32-byte server secret and versioned keys; raw identifiers are not persisted. The legacy `RecoveryCoordinator` remains for compatibility
+`RecoveryRequester.abuse_subjects`. Use the `*_subjects()` methods, not the
+single-active-version convenience methods, during key rotation. Retain prior
+keys while their locks/events remain relevant. The keyring uses HMAC-SHA256
+with a minimum 32-byte server secret; raw identifiers are not persisted. The legacy `RecoveryCoordinator` remains for compatibility
 with the original grant-only protocol. The resume method must be exposed only through a trusted internal worker/queue;
 operation IDs must not be accepted as unauthenticated public retry credentials.
