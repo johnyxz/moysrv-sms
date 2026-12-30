@@ -12,6 +12,8 @@ The package contains:
 - asynchronous coordinator interfaces for policy and provisioning;
 - an async PostgreSQL adapter for atomic grant claim + operation creation,
   lease acquisition, fenced completion/retry/failure and expiry sweeping;
+- a PostgreSQL-backed abuse policy with durable event windows, explicit lock
+  creation/release, per-subject transaction serialization and versioned keyed fingerprints;
 - shared JSON fixtures and Python scenario tests.
 
 Install dependencies and run tests from this directory:
@@ -23,12 +25,17 @@ python3 -m unittest -v
 
 `PostgresRecoveryStore.verify_schema()` is read-only. The adapter does not
 create tables or run migrations. Review and apply numbered SQL migrations
-separately before enabling the adapter against a database.
+separately before enabling the adapters against a database. Migration 0004 adds
+privacy-preserving abuse events and locks; it stores only 32-byte keyed
+fingerprints plus their key version, never raw IPs, phone numbers or account IDs.
 
 The existing Rust source remains untouched and is not part of the Python
 build or test pipeline.
 
-Not implemented yet: HTTP/service endpoints, Joomla/MAS integration, durable
-abuse-policy storage and production Huawei SMS dispatch wiring. The existing
+Not implemented yet: HTTP/service endpoints, Joomla/MAS integration, production
+Huawei SMS dispatch wiring. Abuse thresholds remain application configuration;
+the adapter does not invent default limits or automatically create locks when a
+limit is exceeded. A configured limit returns REQUIRE_ADDITIONAL_VERIFICATION;
+an active explicit lock returns DENY. The existing
 `RecoveryCoordinator` still uses the grant-only protocol; production flow
 must be switched to the transactional `claim()` path before activation.
