@@ -97,3 +97,25 @@ phone and case-sensitive OIDC account fingerprints across every retained key
 version, preventing callers from accidentally supplying only the active version.
 The raw identifiers are inputs to HMAC only; the returned objects contain
 fingerprint digests and key versions.
+
+
+The Joomla verifier source was checked against the Python signer contract:
+- key IDs are ASCII `[A-Za-z0-9_-]`, 1–32 characters;
+- the secret is hexadecimal and decodes to at least 32 bytes (not necessarily
+  exactly 32);
+- timestamp is 10–12 decimal digits;
+- nonce is exactly 64 hexadecimal characters. Joomla lowercases it before
+  signature verification and nonce hashing, so Python normalizes uppercase
+  input to lowercase before canonicalization;
+- method is uppercased, URI is signed exactly as received, and the raw body is
+  bound through its lowercase SHA-256 digest;
+- the signature is lowercase HMAC-SHA256 hex and the four header names match
+  the PHP verifier.
+
+The PHP side loads a PHP-returned array from
+`/etc/moysrv-account-recovery/joomla-hmac.php`. Python deliberately uses a
+separate plain key/value file at
+`/etc/moysrv-account-recovery/joomla-hmac.conf`; these are two representations
+of the same `key_id` and `secret_hex`, not interchangeable file formats.
+Both files must be provisioned from the same secret during deployment. Do not
+point Python at the PHP file or attempt to parse/execute PHP from Python.
