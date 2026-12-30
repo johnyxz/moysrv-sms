@@ -15,16 +15,20 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: main
+      - name: Download source archive
+        run: |
+          curl --fail --location --retry 3 \
+            https://codeload.github.com/johnyxz/moysrv-sms/tar.gz/refs/heads/main \
+            --output source.tar.gz
+          mkdir source
+          tar -xzf source.tar.gz --strip-components=1 -C source
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: Compile
-        working-directory: tests/1/python
+        working-directory: source/tests/1/python
         run: python -m compileall -q moysrv_recovery test_recovery.py
       - name: Unit tests
-        working-directory: tests/1/python
+        working-directory: source/tests/1/python
         run: python -m unittest -v
