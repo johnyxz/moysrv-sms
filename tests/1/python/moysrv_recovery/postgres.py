@@ -89,15 +89,17 @@ class PostgresRecoveryStore:
             async with conn.cursor() as cur:
                 await cur.execute(
                     """
-                    SELECT table_name, column_name
+                    SELECT table_name, column_name, data_type
                     FROM information_schema.columns
                     WHERE table_schema = 'public'
                       AND table_name IN ('recovery_grants', 'recovery_operations')
                     """
                 )
                 actual: dict[str, set[str]] = {}
+                types: dict[tuple[str, str], str] = {}
                 for row in await cur.fetchall():
                     actual.setdefault(row["table_name"], set()).add(row["column_name"])
+                    types[(row["table_name"], row["column_name"])] = row["data_type"]
         missing = {
             table: sorted(columns - actual.get(table, set()))
             for table, columns in expected.items()
@@ -105,6 +107,12 @@ class PostgresRecoveryStore:
         }
         if missing:
             raise RecoveryStoreError(f"incompatible Recovery schema; missing columns: {missing}")
+        counter_type = types.get(("recovery_operations", "attempt_count"))
+        if counter_type != "bigint":
+            raise RecoveryStoreError(
+                "incompatible recovery_operations.attempt_count type: "
+                f"expected bigint after migration 0003, found {counter_type!r}"
+            )
 
     async def claim(self, token_hash: bytes) -> Optional[tuple[RecoveryGrant, RecoveryOperation]]:
         """Consume a grant and create its operation in one transaction.
