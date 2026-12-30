@@ -21,6 +21,16 @@ def _utc(value: datetime) -> datetime:
     return value.astimezone(timezone.utc)
 
 
+def _format_datetime(value: datetime) -> str:
+    """Match chrono DateTime<Utc> RFC3339 AutoSi output."""
+    value = _utc(value)
+    base = value.strftime("%Y-%m-%dT%H:%M:%S")
+    if value.microsecond:
+        fraction = f"{value.microsecond:06d}".rstrip("0")
+        base += "." + fraction
+    return base + "+00:00"
+
+
 def _parse_datetime(value: str) -> datetime:
     parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     return _utc(parsed)
@@ -114,7 +124,7 @@ class VerifiedPhoneResponse:
 
     def to_dict(self) -> dict:
         return {"link_id": str(self.link_id), "phone_e164": self.phone_e164,
-                "verified_at": self.verified_at.isoformat()}
+                "verified_at": _format_datetime(self.verified_at)}
 
     @classmethod
     def from_dict(cls, data: dict) -> "VerifiedPhoneResponse":
