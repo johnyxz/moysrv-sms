@@ -62,14 +62,16 @@ def _decode_json(raw: bytes, label: str) -> dict[str, Any]:
     return value
 
 
-def load_fingerprint_keyring(path: str | os.PathLike[str]) -> AbuseFingerprintKeyring:
+def parse_fingerprint_keyring(raw: str | bytes) -> AbuseFingerprintKeyring:
     """Load versioned HMAC keys from a protected root-owned JSON file.
 
     Format: {"active_version": 2, "keys": {"1": "<hex>", "2": "<hex>"}}
     Every retained key is loaded so historical fingerprints/locks remain usable.
     """
-    raw = _read_root_secret_file(path)
-    data = _decode_json(raw, "fingerprint key file")
+    payload = raw.encode("utf-8") if isinstance(raw, str) else raw
+    if not isinstance(payload, bytes):
+        raise RecoveryConfigError("fingerprint key configuration must be text or bytes")
+    data = _decode_json(payload, "fingerprint key file")
     if set(data) != {"active_version", "keys"}:
         raise RecoveryConfigError("fingerprint key file requires only active_version and keys")
     active = data["active_version"]
@@ -95,6 +97,11 @@ def load_fingerprint_keyring(path: str | os.PathLike[str]) -> AbuseFingerprintKe
         return AbuseFingerprintKeyring(keys, active)
     except AbuseFingerprintError as exc:
         raise RecoveryConfigError(str(exc)) from exc
+
+
+def load_fingerprint_keyring(path: str | os.PathLike[str]) -> AbuseFingerprintKeyring:
+    """Load keys only from a protected root-owned secret file."""
+    return parse_fingerprint_keyring(_read_root_secret_file(path))
 
 
 def parse_abuse_limits(raw: str | bytes) -> tuple[AbuseLimit, ...]:
@@ -145,6 +152,7 @@ def load_abuse_limits(path: str | os.PathLike[str]) -> tuple[AbuseLimit, ...]:
 
 __all__ = [
     "RecoveryConfigError",
+    "parse_fingerprint_keyring",
     "load_fingerprint_keyring",
     "parse_abuse_limits",
     "load_abuse_limits",
