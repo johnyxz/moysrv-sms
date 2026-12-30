@@ -10,8 +10,8 @@ The package contains:
 - recovery operation state machine with leases, retries and stale-worker fencing;
 - abuse-protection domain models;
 - asynchronous coordinator interfaces for policy and provisioning;
-- an async PostgreSQL adapter for atomic grant claim + operation creation,
-  lease acquisition, fenced completion/retry/failure and expiry sweeping;
+- an async PostgreSQL adapter for grant issuance, atomic grant claim + operation
+  creation, lease acquisition, fenced completion/retry/failure and expiry sweeping;
 - a PostgreSQL-backed abuse policy with durable event windows, explicit lock
   creation/release, per-subject transaction serialization and versioned keyed fingerprints;
 - a persistent recovery coordinator that evaluates abuse observations, atomically
