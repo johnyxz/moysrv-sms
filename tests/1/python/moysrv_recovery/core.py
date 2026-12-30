@@ -431,6 +431,9 @@ class RecoveryWorkflowStore(Protocol):
     async def claim(
         self, token_hash: bytes
     ) -> Optional[tuple[RecoveryGrant, RecoveryOperation]]: ...
+    async def get_grant_for_operation(
+        self, operation_id: str
+    ) -> Optional[RecoveryGrant]: ...
     async def begin_provisioning(
         self, operation_id: str, lease_duration: timedelta
     ) -> int: ...
@@ -559,6 +562,47 @@ class PersistentRecoveryCoordinator:
             raise
 
         await self._store.mark_completed(operation.id, attempt)
+        return RecoveryReceipt(grant.id, grant.identity_provider, grant.subject_id)
+
+    async def resume(
+        self, operation_id: str, requester: RecoveryRequester
+    ) -> RecoveryReceipt:
+        """Resume a persisted retryable operation without requiring the bearer token.
+
+        This method is intended only for an authenticated internal worker. The
+        operation ID must come from the trusted queue/database, never directly
+        from an unauthenticated public request.
+        """
+        grant = await self._store.get_grant_for_operation(operation_id)
+        if grant is None or not grant.is_consumed_valid_at(utc_now()):
+            raise RecoveryError("invalid_operation", "Recovery operation has no valid grant")
+
+        attempt = await self._store.begin_provisioning(
+            operation_id, self._lease_duration
+        )
+        try:
+            await self._policy.check(
+                grant.identity_provider, grant.subject_id, requester
+            )
+        except RecoveryError as exc:
+            await self._store.mark_failed(operation_id, attempt, exc.code)
+            raise
+        except Exception:
+            await self._store.mark_failed(operation_id, attempt, "policy_error")
+            raise
+
+        try:
+            await self._provisioner.provision(
+                grant.identity_provider, grant.subject_id, requester
+            )
+        except Exception as exc:
+            error_code = (
+                exc.code if isinstance(exc, RecoveryError) else "provisioning_error"
+            )
+            await self._store.mark_retryable(operation_id, attempt, error_code)
+            raise
+
+        await self._store.mark_completed(operation_id, attempt)
         return RecoveryReceipt(grant.id, grant.identity_provider, grant.subject_id)
 
     @staticmethod
