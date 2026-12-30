@@ -1,0 +1,28 @@
+name: Recovery Python tests
+
+on:
+  push:
+    paths:
+      - "tests/1/python/**"
+      - ".github/workflows/recovery-python.yml"
+  pull_request:
+    paths:
+      - "tests/1/python/**"
+      - ".github/workflows/recovery-python.yml"
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile
+        working-directory: tests/1/python
+        run: python -m compileall -q moysrv_recovery test_recovery.py
+      - name: Unit tests
+        working-directory: tests/1/python
+        run: python -m unittest -v
