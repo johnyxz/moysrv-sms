@@ -16,6 +16,21 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: recovery_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d recovery_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      RECOVERY_TEST_DSN: postgresql://postgres:postgres@localhost:5432/recovery_test
     steps:
       - name: Download source archive
         run: |
@@ -31,9 +46,17 @@ jobs:
       - name: Install dependencies
         working-directory: source/tests/1/python
         run: python -m pip install -r requirements.txt
+      - name: Apply test database migrations
+        working-directory: source
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -h localhost -U postgres -d recovery_test -v ON_ERROR_STOP=1 -f tests/1/migrations/0001_recovery_grants.sql
+          psql -h localhost -U postgres -d recovery_test -v ON_ERROR_STOP=1 -f tests/1/migrations/0002_recovery_operations.sql
+          psql -h localhost -U postgres -d recovery_test -v ON_ERROR_STOP=1 -f tests/1/migrations/0003_recovery_attempt_count_bigint.sql
       - name: Compile
         working-directory: source/tests/1/python
-        run: python -m compileall -q moysrv_recovery test_recovery.py
-      - name: Unit tests
+        run: python -m compileall -q moysrv_recovery test_recovery.py test_postgres.py
+      - name: Unit and PostgreSQL integration tests
         working-directory: source/tests/1/python
         run: python -m unittest -v
