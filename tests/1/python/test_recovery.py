@@ -580,8 +580,8 @@ class PersistentCoordinatorTests(unittest.IsolatedAsyncioTestCase):
 class AbuseFingerprintTests(unittest.TestCase):
     def test_ip_canonicalization_and_deterministic_hmac(self):
         keyring = AbuseFingerprintKeyring({1: b"k" * 32}, 1)
-        first = keyring.ip("192.0.2.10")
-        second = keyring.ip("192.0.2.10/32")
+        first = keyring.ip("2001:0db8:0:0::1")
+        second = keyring.ip("2001:db8::1")
         self.assertEqual(first, second)
         self.assertEqual(first.kind, AbuseSubjectKind.IP)
         self.assertEqual(first.fingerprint.key_version, 1)
