@@ -14,7 +14,7 @@ from moysrv_recovery import (
     AccountLinkLookupRequest, VerifiedPhoneRequest,
 )
 
-from moysrv_recovery import JoomlaHmacConfig, JoomlaHmacError, SignedHeaders
+from moysrv_recovery import JoomlaHmacConfig, JoomlaHmacError, SignedHeaders, AbuseFingerprintError, AbuseFingerprintKeyring
 
 
 class ProtocolTests(unittest.TestCase):
@@ -575,6 +575,53 @@ class PersistentCoordinatorTests(unittest.IsolatedAsyncioTestCase):
             ).resume(operation.id, requester)
         self.assertEqual(err.exception.code, "invalid_operation")
         self.assertFalse(store.begin_called)
+
+
+class AbuseFingerprintTests(unittest.TestCase):
+    def test_ip_canonicalization_and_deterministic_hmac(self):
+        keyring = AbuseFingerprintKeyring({1: b"k" * 32}, 1)
+        first = keyring.ip("192.0.2.10")
+        second = keyring.ip("192.0.2.10/32")
+        self.assertEqual(first, second)
+        self.assertEqual(first.kind, AbuseSubjectKind.IP)
+        self.assertEqual(first.fingerprint.key_version, 1)
+        self.assertEqual(len(first.fingerprint.digest), 32)
+
+    def test_phone_requires_canonical_e164(self):
+        keyring = AbuseFingerprintKeyring({1: b"k" * 32}, 1)
+        self.assertEqual(
+            keyring.phone("+4915112345678").kind, AbuseSubjectKind.PHONE
+        )
+        for value in ("4915112345678", "+012345", "+49 151 12345678"):
+            with self.subTest(value=value), self.assertRaises(AbuseFingerprintError):
+                keyring.phone(value)
+
+    def test_account_pair_is_unambiguous_and_case_sensitive(self):
+        keyring = AbuseFingerprintKeyring({1: b"k" * 32}, 1)
+        a = keyring.account("ab", "c")
+        b = keyring.account("a", "bc")
+        self.assertNotEqual(a.fingerprint.digest, b.fingerprint.digest)
+        self.assertNotEqual(
+            a.fingerprint.digest,
+            keyring.account("ab", "C").fingerprint.digest,
+        )
+
+    def test_key_rotation_changes_versioned_fingerprint(self):
+        old = AbuseFingerprintKeyring({1: b"a" * 32}, 1)
+        rotated = AbuseFingerprintKeyring(
+            {1: b"a" * 32, 2: b"b" * 32}, 2
+        )
+        first = old.phone("+4915112345678")
+        second = rotated.phone("+4915112345678")
+        self.assertEqual(first.fingerprint.key_version, 1)
+        self.assertEqual(second.fingerprint.key_version, 2)
+        self.assertNotEqual(first.fingerprint.digest, second.fingerprint.digest)
+
+    def test_keyring_rejects_weak_or_missing_active_key(self):
+        with self.assertRaises(AbuseFingerprintError):
+            AbuseFingerprintKeyring({1: b"short"}, 1)
+        with self.assertRaises(AbuseFingerprintError):
+            AbuseFingerprintKeyring({1: b"k" * 32}, 2)
 
 
 class SharedCoreScenarioTests(unittest.TestCase):
