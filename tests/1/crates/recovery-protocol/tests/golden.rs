@@ -3,7 +3,7 @@ use recovery_protocol::v1::{
     AccountLinkLookupRequest, AccountLinkResponse, AccountLinkStatus, MatrixIdentity,
     VerifiedPhoneRequest, VerifiedPhoneResponse,
 };
-use serde_json::{json, Value};
+use serde_json::Value;
 use uuid::Uuid;
 
 fn fixture() -> Value {
