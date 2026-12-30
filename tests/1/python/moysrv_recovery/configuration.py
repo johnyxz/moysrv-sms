@@ -27,7 +27,7 @@ _KINDS = {item.value: item for item in AbuseSubjectKind}
 
 
 def _read_root_secret_file(path: str | os.PathLike[str]) -> bytes:
-    """Read a regular, root-owned, non-group/world-writable secret file."""
+    """Read a regular root-owned secret file; allow only dedicated-group read access."""
     flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(os.fspath(path), flags)
@@ -39,8 +39,8 @@ def _read_root_secret_file(path: str | os.PathLike[str]) -> bytes:
             raise RecoveryConfigError("secret path must be a regular file")
         if info.st_uid != 0:
             raise RecoveryConfigError("secret file must be owned by root")
-        if info.st_mode & 0o022:
-            raise RecoveryConfigError("secret file must not be group/world writable")
+        if info.st_mode & 0o027:
+            raise RecoveryConfigError("secret file must be root:group 0640 or stricter (no world access)")
         chunks = []
         while True:
             chunk = os.read(fd, 65536)
