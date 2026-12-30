@@ -6,6 +6,7 @@ provided for abuse thresholds: deployments must configure every intended rule.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import stat
@@ -129,8 +130,10 @@ def parse_abuse_limits(raw: str | bytes) -> tuple[AbuseLimit, ...]:
             raise RecoveryConfigError(f"abuse limit {index} max_attempts must be an integer")
         if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
             raise RecoveryConfigError(f"abuse limit {index} window_seconds must be numeric")
-        if seconds <= 0 or not float(seconds).is_integer():
-            raise RecoveryConfigError(f"abuse limit {index} window_seconds must be a positive whole number")
+        if isinstance(seconds, float) and (not math.isfinite(seconds) or not seconds.is_integer()):
+            raise RecoveryConfigError(f"abuse limit {index} window_seconds must be a finite whole number")
+        if seconds <= 0:
+            raise RecoveryConfigError(f"abuse limit {index} window_seconds must be positive")
         key = (action, kind)
         if key in seen:
             raise RecoveryConfigError(f"duplicate abuse limit for {action.value}/{kind.value}")
