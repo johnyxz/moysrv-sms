@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from typing import Iterable
+from uuid import uuid4
 
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
@@ -101,8 +102,8 @@ class PostgresAbusePolicy:
     async def verify_schema(self) -> None:
         expected = {
             "recovery_abuse_events": {
-                "id", "action", "subject_kind", "fingerprint_key_version",
-                "fingerprint_hash", "observed_at",
+                "id", "observation_id", "action", "subject_kind",
+                "fingerprint_key_version", "fingerprint_hash", "observed_at",
             },
             "recovery_abuse_locks": {
                 "id", "subject_kind", "fingerprint_key_version",
@@ -146,6 +147,7 @@ class PostgresAbusePolicy:
             ),
         )
         action = _ACTION_TO_DB[observation.action]
+        observation_id = uuid4()
         matched_lock_ids: set[str] = set()
         exceeded: set[ExceededAbuseLimit] = set()
 
@@ -165,11 +167,12 @@ class PostgresAbusePolicy:
                         await cur.execute(
                             """
                             INSERT INTO public.recovery_abuse_events
-                                (action, subject_kind, fingerprint_key_version,
-                                 fingerprint_hash, observed_at)
-                            VALUES (%s, %s, %s, %s, %s)
+                                (observation_id, action, subject_kind,
+                                 fingerprint_key_version, fingerprint_hash, observed_at)
+                            VALUES (%s, %s, %s, %s, %s, %s)
                             """,
-                            (action, kind, version, digest, observation.observed_at),
+                            (observation_id, action, kind, version, digest,
+                             observation.observed_at),
                         )
 
                     for subject in subjects:
@@ -189,24 +192,50 @@ class PostgresAbusePolicy:
                             (kind, version, digest,
                              observation.observed_at, observation.observed_at),
                         )
-                        matched_lock_ids.update(row["id"].strip() for row in await cur.fetchall())
+                        matched_lock_ids.update(
+                            row["id"].strip() for row in await cur.fetchall()
+                        )
 
+                    # One logical observation may have a fingerprint row for
+                    # every retained key version. Count distinct observation_id
+                    # so key rotation does not multiply attempts or reset limits.
+                    for kind_enum in AbuseSubjectKind:
+                        kind_subjects = [
+                            item for item in subjects if item.kind is kind_enum
+                        ]
+                        if not kind_subjects:
+                            continue
+                        kind = _KIND_TO_DB[kind_enum]
                         for limit in self._limits:
-                            if limit.action is not observation.action or limit.subject_kind is not subject.kind:
+                            if (
+                                limit.action is not observation.action
+                                or limit.subject_kind is not kind_enum
+                            ):
                                 continue
                             cutoff = observation.observed_at - limit.window
+                            alternatives = " OR ".join(
+                                "(fingerprint_key_version = %s AND fingerprint_hash = %s)"
+                                for _ in kind_subjects
+                            )
+                            fingerprint_params = [
+                                value
+                                for item in kind_subjects
+                                for value in (
+                                    item.fingerprint.key_version,
+                                    item.fingerprint.digest,
+                                )
+                            ]
                             await cur.execute(
-                                """
-                                SELECT count(*) AS attempts
+                                f"""
+                                SELECT count(DISTINCT observation_id) AS attempts
                                   FROM public.recovery_abuse_events
                                  WHERE action = %s
                                    AND subject_kind = %s
-                                   AND fingerprint_key_version = %s
-                                   AND fingerprint_hash = %s
+                                   AND ({alternatives})
                                    AND observed_at > %s
                                    AND observed_at <= %s
                                 """,
-                                (action, kind, version, digest, cutoff,
+                                (action, kind, *fingerprint_params, cutoff,
                                  observation.observed_at),
                             )
                             attempts = (await cur.fetchone())["attempts"]
