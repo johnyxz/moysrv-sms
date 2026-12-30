@@ -11,6 +11,9 @@ from dataclasses import dataclass
 
 DEFAULT_CONFIG = "/etc/moysrv-account-recovery/joomla-hmac.conf"
 _HEX_64 = re.compile(r"[0-9a-fA-F]{64}\Z", re.ASCII)
+_SECRET_HEX = re.compile(r"(?:[0-9a-fA-F]{2}){32,}\Z", re.ASCII)
+_KEY_ID = re.compile(r"[a-zA-Z0-9_-]{1,32}\Z", re.ASCII)
+_TIMESTAMP = re.compile(r"[0-9]{10,12}\Z", re.ASCII)
 
 class JoomlaHmacError(ValueError):
     """Invalid HMAC configuration or request canonicalization input."""
@@ -37,10 +40,10 @@ class JoomlaHmacConfig:
     secret: bytes
 
     def __post_init__(self):
-        if not isinstance(self.key_id, str) or not self.key_id or len(self.key_id.encode("utf-8")) > 32:
-            raise JoomlaHmacError("invalid key_id")
-        if not isinstance(self.secret, bytes) or len(self.secret) != 32:
-            raise JoomlaHmacError("secret must be exactly 32 bytes")
+        if not isinstance(self.key_id, str) or not _KEY_ID.fullmatch(self.key_id):
+            raise JoomlaHmacError("key_id must match Joomla ASCII key identifier format")
+        if not isinstance(self.secret, bytes) or len(self.secret) < 32:
+            raise JoomlaHmacError("secret must contain at least 32 bytes")
 
     @classmethod
     def load(cls):
@@ -90,13 +93,13 @@ class JoomlaHmacConfig:
                 raise JoomlaHmacError("duplicate field")
             values[key] = value
         key_id = values.get("key_id", "")
-        if not key_id or len(key_id.encode("utf-8")) > 32:
+        if not _KEY_ID.fullmatch(key_id):
             raise JoomlaHmacError("missing or invalid key_id")
         secret_hex = values.get("secret_hex")
         if secret_hex is None:
             raise JoomlaHmacError("missing secret_hex")
-        if not _HEX_64.fullmatch(secret_hex):
-            raise JoomlaHmacError("secret_hex must encode exactly 32 bytes")
+        if not _SECRET_HEX.fullmatch(secret_hex):
+            raise JoomlaHmacError("secret_hex must encode at least 32 bytes")
         return cls(key_id, bytes.fromhex(secret_hex))
 
     def sign_request(self, method, request_uri, body):
@@ -108,13 +111,15 @@ class JoomlaHmacConfig:
         normalized_method = method.upper()
         if not all(char.isupper() or char == "-" for char in normalized_method):
             raise JoomlaHmacError("invalid HTTP method")
-        if (not isinstance(request_uri, str) or not request_uri.startswith("/")
-                or "#" in request_uri or "\r" in request_uri or "\n" in request_uri):
+        if (not isinstance(request_uri, str) or not request_uri
+                or "\r" in request_uri or "\n" in request_uri):
             raise JoomlaHmacError("invalid request URI")
-        if isinstance(timestamp, bool) or not isinstance(timestamp, int) or not 0 <= timestamp < 2**64:
-            raise JoomlaHmacError("invalid timestamp")
+        if (isinstance(timestamp, bool) or not isinstance(timestamp, int)
+                or not _TIMESTAMP.fullmatch(str(timestamp))):
+            raise JoomlaHmacError("timestamp must contain 10 to 12 decimal digits")
         if not isinstance(nonce, str) or not _HEX_64.fullmatch(nonce):
-            raise JoomlaHmacError("invalid nonce")
+            raise JoomlaHmacError("nonce must contain exactly 64 hexadecimal characters")
+        nonce = nonce.lower()
         if not isinstance(body, bytes):
             raise JoomlaHmacError("body must be bytes")
         body_hash = hashlib.sha256(body).hexdigest()
