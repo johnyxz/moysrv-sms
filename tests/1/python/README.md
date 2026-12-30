@@ -13,7 +13,9 @@ The package contains:
 - an async PostgreSQL adapter for grant issuance, atomic grant claim + operation
   creation, lease acquisition, fenced completion/retry/failure and expiry sweeping;
 - a PostgreSQL-backed abuse policy with durable event windows, explicit lock
-  creation/release, per-subject transaction serialization and versioned keyed fingerprints;
+  creation/release and per-subject transaction serialization;
+- an HMAC-SHA256 fingerprint keyring for IP, E.164 phone and OIDC account
+  subjects, with explicit key versions and rotation support;
 - a persistent recovery coordinator that evaluates abuse observations, atomically
   claims grants with operation creation, acquires a fenced provisioning lease,
   and persists retryable/failed/completed outcomes. Its authenticated internal
@@ -42,8 +44,8 @@ Huawei SMS dispatch wiring. Abuse thresholds remain application configuration;
 the adapter does not invent default limits or automatically create locks when a
 limit is exceeded. A configured limit returns REQUIRE_ADDITIONAL_VERIFICATION;
 an active explicit lock returns DENY. `PersistentRecoveryCoordinator` is the workflow path for durable deployments;
-it requires the caller to supply keyed IP/phone/account fingerprints in
-`RecoveryRequester.abuse_subjects`. It never derives stored fingerprints from
-raw identifiers. The legacy `RecoveryCoordinator` remains for compatibility
+it requires the caller to supply keyed IP/phone/account fingerprints from `AbuseFingerprintKeyring` in
+`RecoveryRequester.abuse_subjects`. The keyring uses HMAC-SHA256 with a minimum
+32-byte server secret and versioned keys; raw identifiers are not persisted. The legacy `RecoveryCoordinator` remains for compatibility
 with the original grant-only protocol. The resume method must be exposed only through a trusted internal worker/queue;
 operation IDs must not be accepted as unauthenticated public retry credentials.
