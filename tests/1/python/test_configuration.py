@@ -6,6 +6,7 @@ from moysrv_recovery import (
     RecoveryConfigError,
     parse_fingerprint_keyring,
     parse_abuse_limits,
+    requester_abuse_subjects,
 )
 
 
@@ -66,6 +67,25 @@ class RuntimeConfigurationTests(unittest.TestCase):
         for value in cases:
             with self.subTest(value=value), self.assertRaises(RecoveryConfigError):
                 parse_abuse_limits(json.dumps(value))
+
+
+    def test_requester_subject_builder_expands_every_retained_key_version(self):
+        keyring = parse_fingerprint_keyring(json.dumps({
+            "active_version": 2,
+            "keys": {"1": "11" * 32, "2": "22" * 32},
+        }))
+        subjects = requester_abuse_subjects(
+            keyring, "192.0.2.10", "+4915112345678", "https://auth.moysrv.ru/", "oidc-sub"
+        )
+        self.assertEqual(len(subjects), 6)
+        self.assertEqual(
+            [subject.kind.value for subject in subjects],
+            ["Ip", "Ip", "Phone", "Phone", "Account", "Account"],
+        )
+        self.assertEqual(
+            [subject.fingerprint.key_version for subject in subjects],
+            [1, 2, 1, 2, 1, 2],
+        )
 
 
 if __name__ == "__main__":
