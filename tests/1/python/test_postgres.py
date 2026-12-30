@@ -99,10 +99,6 @@ class PostgresRecoveryStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(current.lease_until)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 from moysrv_recovery.abuse_postgres import PostgresAbusePolicy
 from moysrv_recovery.core import (
     AbuseAction, AbuseDecision, AbuseLimit, AbuseLock, AbuseObservation,
@@ -211,3 +207,7 @@ class PostgresAbusePolicyTests(unittest.IsolatedAsyncioTestCase):
                 """
             )).fetchone()
         self.assertEqual(row, ("phone", 1, b"h" * 32))
+
+
+if __name__ == "__main__":
+    unittest.main()
