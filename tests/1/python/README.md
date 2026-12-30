@@ -89,3 +89,11 @@ The production `JoomlaHmacConfig.load()` path additionally requires a regular
 root-owned config file with no world permissions and no group write/execute;
 `root:dedicated-service-group 0640` is suitable. `from_file()` remains a
 parser/testing entry point and does not replace the production permission check.
+
+
+Use `requester_abuse_subjects(keyring, ip, phone_e164, identity_provider,
+subject_id)` when constructing a `RecoveryRequester`. It expands IP, E.164
+phone and case-sensitive OIDC account fingerprints across every retained key
+version, preventing callers from accidentally supplying only the active version.
+The raw identifiers are inputs to HMAC only; the returned objects contain
+fingerprint digests and key versions.
