@@ -10,7 +10,7 @@ from hashlib import sha256
 
 from psycopg import AsyncConnection
 
-from moysrv_recovery.core import OperationTransitionError
+from moysrv_recovery.core import OperationTransitionError, RecoveryGrant, new_ulid
 from moysrv_recovery.postgres import PostgresRecoveryStore
 
 DSN = os.environ.get("RECOVERY_TEST_DSN")
@@ -97,6 +97,37 @@ class PostgresRecoveryStoreTests(unittest.IsolatedAsyncioTestCase):
         current = await self.store.get_operation(operation.id)
         self.assertEqual(current.status.value, "Expired")
         self.assertIsNone(current.lease_until)
+
+
+    async def test_insert_grant_round_trip_and_claim(self):
+        now = datetime.now(timezone.utc)
+        grant = RecoveryGrant(
+            new_ulid(now), "moysrv", "@issued:moysrv.ru",
+            sha256(b"issued-bearer").digest(), "192.0.2.44",
+            "integration-agent", "Test User", now,
+            now + timedelta(minutes=5),
+        )
+        stored = await self.store.insert_grant(grant)
+        self.assertEqual(stored.id, grant.id)
+        self.assertEqual(stored.token_hash, grant.token_hash)
+        self.assertEqual(str(stored.requester_ip), "192.0.2.44")
+        self.assertIsNone(stored.consumed_at)
+
+        claimed = await self.store.claim(grant.token_hash)
+        self.assertIsNotNone(claimed)
+        claimed_grant, operation = claimed
+        self.assertEqual(claimed_grant.id, grant.id)
+        self.assertEqual(operation.grant_id, grant.id)
+
+    async def test_insert_grant_rejects_consumed_domain_object(self):
+        now = datetime.now(timezone.utc)
+        grant = RecoveryGrant(
+            new_ulid(now), "moysrv", "@issued:moysrv.ru",
+            b"g" * 32, None, None, None, now,
+            now + timedelta(minutes=5), now,
+        )
+        with self.assertRaises(ValueError):
+            await self.store.insert_grant(grant)
 
 
 from moysrv_recovery.abuse_postgres import PostgresAbusePolicy
