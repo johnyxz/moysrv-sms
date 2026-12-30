@@ -346,5 +346,56 @@ class CoordinatorTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(store.called)
 
 
+
+class SharedCoreScenarioTests(unittest.TestCase):
+    def test_shared_rust_python_operation_scenarios(self):
+        fixture_path = Path(__file__).parents[1] / "fixtures" / "core-scenarios-v1.json"
+        fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
+        base = datetime.fromisoformat(fixture["base_time"].replace("Z", "+00:00"))
+        fixed_id = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+        for scenario in fixture["operation_scenarios"]:
+            with self.subTest(scenario=scenario["name"]):
+                op = RecoveryOperation(
+                    fixed_id, fixed_id, RecoveryOperationStatus.CLAIMED, 0,
+                    base, base, base + timedelta(seconds=scenario["expires_after_seconds"])
+                )
+                for event in scenario["events"]:
+                    now = base + timedelta(seconds=event["at_seconds"])
+                    attempt = event.get("attempt", 0)
+                    action = event["action"]
+                    try:
+                        if action == "begin":
+                            result = op.begin_provisioning(now, timedelta(seconds=event["lease_seconds"]))
+                        elif action == "retryable":
+                            op.mark_retryable(now, attempt, event["error_code"])
+                            result = None
+                        elif action == "complete":
+                            op.mark_completed(now, attempt)
+                            result = None
+                        else:
+                            self.fail(f"unknown fixture action: {action}")
+                    except OperationTransitionError as exc:
+                        self.assertEqual(exc.code, event.get("expected_error"))
+                    else:
+                        self.assertNotIn("expected_error", event)
+                        if "expected_attempt" in event:
+                            self.assertEqual(result, event["expected_attempt"])
+                    self.assertEqual(op.status.value, event["expected_status"])
+
+    def test_shared_rust_python_abuse_lock_lifetime(self):
+        fixture_path = Path(__file__).parents[1] / "fixtures" / "core-scenarios-v1.json"
+        fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
+        base = datetime.fromisoformat(fixture["base_time"].replace("Z", "+00:00"))
+        subject = AbuseSubject(AbuseSubjectKind.PHONE, SubjectFingerprint(1, b"\\x5a" * 32))
+        for scenario in fixture["abuse_scenarios"]:
+            created = base + timedelta(seconds=scenario["created_after_seconds"])
+            expires = base + timedelta(seconds=scenario["expires_after_seconds"])
+            lock = AbuseLock(new_ulid(base), subject, "sms_abuse", created, expires)
+            for probe in scenario["probes"]:
+                now = base + timedelta(seconds=probe["at_seconds"])
+                with self.subTest(scenario=scenario["name"], at=probe["at_seconds"]):
+                    self.assertEqual(lock.is_active_at(now), probe["expected_active"])
+
+
 if __name__ == "__main__":
     unittest.main()
