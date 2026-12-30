@@ -101,3 +101,113 @@ class PostgresRecoveryStoreTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+from moysrv_recovery.abuse_postgres import PostgresAbusePolicy
+from moysrv_recovery.core import (
+    AbuseAction, AbuseDecision, AbuseLimit, AbuseLock, AbuseObservation,
+    AbuseSubject, AbuseSubjectKind, SubjectFingerprint, new_ulid,
+)
+
+
+@unittest.skipUnless(DSN, "RECOVERY_TEST_DSN is not configured")
+class PostgresAbusePolicyTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        async with await AsyncConnection.connect(DSN) as conn:
+            await conn.execute(
+                "TRUNCATE public.recovery_abuse_events, public.recovery_abuse_locks RESTART IDENTITY"
+            )
+            await conn.commit()
+
+    def _subject(self, digest: bytes = b"f" * 32):
+        return AbuseSubject(
+            AbuseSubjectKind.PHONE,
+            SubjectFingerprint(1, digest),
+        )
+
+    async def test_schema_and_rolling_window_limit(self):
+        limit = AbuseLimit(
+            AbuseAction.SMS_DISPATCH, AbuseSubjectKind.PHONE,
+            max_attempts=2, window=timedelta(minutes=1),
+        )
+        policy = PostgresAbusePolicy(DSN, [limit])
+        await policy.verify_schema()
+        subject = self._subject()
+        now = datetime.now(timezone.utc)
+        results = await asyncio.gather(*[
+            policy.evaluate(AbuseObservation(
+                AbuseAction.SMS_DISPATCH, (subject,), now
+            ))
+            for _ in range(8)
+        ])
+        self.assertEqual(
+            sum(result.decision is AbuseDecision.ALLOW for result in results), 2
+        )
+        self.assertEqual(
+            sum(result.decision is AbuseDecision.REQUIRE_ADDITIONAL_VERIFICATION
+                for result in results), 6
+        )
+        self.assertTrue(all(
+            result.exceeded_limits
+            for result in results
+            if result.decision is AbuseDecision.REQUIRE_ADDITIONAL_VERIFICATION
+        ))
+
+    async def test_old_events_do_not_count_in_current_window(self):
+        limit = AbuseLimit(
+            AbuseAction.RECOVERY_REQUEST, AbuseSubjectKind.IP,
+            max_attempts=1, window=timedelta(minutes=5),
+        )
+        policy = PostgresAbusePolicy(DSN, [limit])
+        subject = AbuseSubject(
+            AbuseSubjectKind.IP, SubjectFingerprint(3, b"i" * 32)
+        )
+        now = datetime.now(timezone.utc)
+        old = AbuseObservation(
+            AbuseAction.RECOVERY_REQUEST, (subject,), now - timedelta(minutes=10)
+        )
+        await policy.evaluate(old)
+        current = await policy.evaluate(AbuseObservation(
+            AbuseAction.RECOVERY_REQUEST, (subject,), now
+        ))
+        self.assertIs(current.decision, AbuseDecision.ALLOW)
+
+    async def test_lock_denies_until_explicit_release(self):
+        policy = PostgresAbusePolicy(DSN)
+        subject = self._subject(b"l" * 32)
+        now = datetime.now(timezone.utc)
+        lock = AbuseLock(
+            new_ulid(now), subject, "manual_review", now,
+            now + timedelta(minutes=10),
+        )
+        await policy.create_lock(lock)
+        denied = await policy.evaluate(AbuseObservation(
+            AbuseAction.GRANT_CLAIM, (subject,), now + timedelta(seconds=1)
+        ))
+        self.assertIs(denied.decision, AbuseDecision.DENY)
+        self.assertEqual(denied.matched_lock_ids, (lock.id,))
+        released = await policy.release_lock(
+            lock.id, now + timedelta(seconds=2)
+        )
+        self.assertEqual(released.released_at, now + timedelta(seconds=2))
+        allowed = await policy.evaluate(AbuseObservation(
+            AbuseAction.GRANT_CLAIM, (subject,), now + timedelta(seconds=3)
+        ))
+        self.assertIs(allowed.decision, AbuseDecision.ALLOW)
+
+    async def test_fingerprints_are_stored_without_raw_subject_values(self):
+        policy = PostgresAbusePolicy(DSN)
+        subject = self._subject(b"h" * 32)
+        now = datetime.now(timezone.utc)
+        await policy.evaluate(AbuseObservation(
+            AbuseAction.SMS_DISPATCH, (subject,), now
+        ))
+        async with await AsyncConnection.connect(DSN) as conn:
+            row = await (await conn.execute(
+                """
+                SELECT subject_kind, fingerprint_key_version, fingerprint_hash
+                  FROM public.recovery_abuse_events
+                 LIMIT 1
+                """
+            )).fetchone()
+        self.assertEqual(row, ("phone", 1, b"h" * 32))
