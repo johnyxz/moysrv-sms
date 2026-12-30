@@ -220,6 +220,24 @@ class PostgresRecoveryStore:
                 row = await cur.fetchone()
                 return _grant(row) if row else None
 
+    async def get_grant_for_operation(self, operation_id: str) -> Optional[RecoveryGrant]:
+        """Load the consumed grant associated with a durable operation for retry workers."""
+        async with await self._connect() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    """
+                    SELECT g.id, g.identity_provider, g.subject_id, g.token_hash,
+                           g.requester_ip, g.user_agent, g.human_name,
+                           g.created_at, g.expires_at, g.consumed_at
+                      FROM public.recovery_grants AS g
+                      JOIN public.recovery_operations AS o ON o.grant_id = g.id
+                     WHERE o.id = %s
+                    """,
+                    (operation_id,),
+                )
+                row = await cur.fetchone()
+                return _grant(row) if row else None
+
     async def get_operation(self, operation_id: str) -> Optional[RecoveryOperation]:
         async with await self._connect() as conn:
             async with conn.cursor() as cur:
