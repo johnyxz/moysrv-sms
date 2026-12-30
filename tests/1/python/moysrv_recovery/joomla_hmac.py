@@ -69,10 +69,10 @@ class JoomlaHmacConfig:
         return self.sign_at(method, request_uri, int(time.time()), os.urandom(32).hex(), body)
 
     def sign_at(self, method, request_uri, timestamp, nonce, body):
-        normalized_method = method.upper() if isinstance(method, str) else ""
-        if not normalized_method or not normalized_method.isascii() or not all(
-            char.isupper() or char == "-" for char in normalized_method
-        ):
+        if not isinstance(method, str) or not method or not method.isascii():
+            raise JoomlaHmacError("invalid HTTP method")
+        normalized_method = method.upper()
+        if not all(char.isupper() or char == "-" for char in normalized_method):
             raise JoomlaHmacError("invalid HTTP method")
         if (not isinstance(request_uri, str) or not request_uri.startswith("/")
                 or "#" in request_uri or "\r" in request_uri or "\n" in request_uri):
