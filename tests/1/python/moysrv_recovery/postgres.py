@@ -27,12 +27,15 @@ class RecoveryStoreError(RuntimeError):
 
 def _grant(row: dict) -> RecoveryGrant:
     ip = row["requester_ip"]
+    if ip is not None:
+        # psycopg decodes inet as an ipaddress interface (address/prefix).
+        ip = ip.ip if hasattr(ip, "ip") else ipaddress.ip_address(str(ip).split("/")[0])
     return RecoveryGrant(
         id=row["id"].strip(),
         identity_provider=row["identity_provider"],
         subject_id=row["subject_id"],
         token_hash=bytes(row["token_hash"]),
-        requester_ip=ipaddress.ip_address(str(ip)) if ip is not None else None,
+        requester_ip=ip,
         user_agent=row["user_agent"],
         human_name=row["human_name"],
         created_at=row["created_at"],
