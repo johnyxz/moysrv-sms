@@ -616,6 +616,10 @@ class AbuseFingerprintTests(unittest.TestCase):
         self.assertEqual(first.fingerprint.key_version, 1)
         self.assertEqual(second.fingerprint.key_version, 2)
         self.assertNotEqual(first.fingerprint.digest, second.fingerprint.digest)
+        retained = rotated.phone_subjects("+4915112345678")
+        self.assertEqual(
+            [item.fingerprint.key_version for item in retained], [1, 2]
+        )
 
     def test_keyring_rejects_weak_or_missing_active_key(self):
         with self.assertRaises(AbuseFingerprintError):
