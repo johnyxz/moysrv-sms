@@ -9,7 +9,7 @@ import time
 from dataclasses import dataclass
 
 DEFAULT_CONFIG = "/etc/moysrv-account-recovery/joomla-hmac.conf"
-_HEX_64 = re.compile(r"[0-9a-fA-F]{64}\\Z", re.ASCII)
+_HEX_64 = re.compile(r"[0-9a-fA-F]{64}\Z", re.ASCII)
 
 class JoomlaHmacError(ValueError):
     """Invalid HMAC configuration or request canonicalization input."""
@@ -75,7 +75,7 @@ class JoomlaHmacConfig:
         ):
             raise JoomlaHmacError("invalid HTTP method")
         if (not isinstance(request_uri, str) or not request_uri.startswith("/")
-                or "#" in request_uri or "\\r" in request_uri or "\\n" in request_uri):
+                or "#" in request_uri or "\r" in request_uri or "\n" in request_uri):
             raise JoomlaHmacError("invalid request URI")
         if isinstance(timestamp, bool) or not isinstance(timestamp, int) or not 0 <= timestamp < 2**64:
             raise JoomlaHmacError("invalid timestamp")
@@ -84,6 +84,6 @@ class JoomlaHmacConfig:
         if not isinstance(body, bytes):
             raise JoomlaHmacError("body must be bytes")
         body_hash = hashlib.sha256(body).hexdigest()
-        canonical = f"{normalized_method}\\n{request_uri}\\n{timestamp}\\n{nonce}\\n{body_hash}"
+        canonical = f"{normalized_method}\n{request_uri}\n{timestamp}\n{nonce}\n{body_hash}"
         signature = hmac.new(self.secret, canonical.encode("utf-8"), hashlib.sha256).hexdigest()
         return SignedHeaders(self.key_id, str(timestamp), nonce, signature)
