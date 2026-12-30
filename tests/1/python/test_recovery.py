@@ -698,6 +698,12 @@ class JoomlaHmacTests(unittest.TestCase):
             signed.signature,
             "92d1043074b9f1af9a57ecaa9a458bd07841cfc113939e49a51368085d8d3580",
         )
+        self.assertEqual(signed.as_http_headers(), {
+            "X-MOYSRV-Key-Id": "v1",
+            "X-MOYSRV-Timestamp": "1800000000",
+            "X-MOYSRV-Nonce": nonce,
+            "X-MOYSRV-Signature": signed.signature,
+        })
 
     def test_method_normalization_and_body_binding(self):
         nonce = "cd" * 32
