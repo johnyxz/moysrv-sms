@@ -16,7 +16,9 @@ The package contains:
   creation/release, per-subject transaction serialization and versioned keyed fingerprints;
 - a persistent recovery coordinator that evaluates abuse observations, atomically
   claims grants with operation creation, acquires a fenced provisioning lease,
-  and persists retryable/failed/completed outcomes;
+  and persists retryable/failed/completed outcomes. Its authenticated internal
+  `resume(operation_id, requester)` path reloads the grant and retries using a
+  new fenced lease without requiring the original bearer token;
 - shared JSON fixtures and Python scenario tests.
 
 Install dependencies and run tests from this directory:
@@ -43,5 +45,5 @@ an active explicit lock returns DENY. `PersistentRecoveryCoordinator` is the wor
 it requires the caller to supply keyed IP/phone/account fingerprints in
 `RecoveryRequester.abuse_subjects`. It never derives stored fingerprints from
 raw identifiers. The legacy `RecoveryCoordinator` remains for compatibility
-with the original grant-only protocol. A separate worker/API entry point is
-still needed to resume persisted retryable operations by operation ID.
+with the original grant-only protocol. The resume method must be exposed only through a trusted internal worker/queue;
+operation IDs must not be accepted as unauthenticated public retry credentials.
