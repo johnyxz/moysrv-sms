@@ -705,11 +705,19 @@ class JoomlaHmacTests(unittest.TestCase):
             "X-MOYSRV-Signature": signed.signature,
         })
 
+        upper_nonce = nonce.upper()
+        normalized = self.config.sign_at("POST", "/api/test", 1_800_000_000,
+                                         upper_nonce, b"body")
+        lower = self.config.sign_at("POST", "/api/test", 1_800_000_000,
+                                    nonce, b"body")
+        self.assertEqual(normalized.nonce, nonce)
+        self.assertEqual(normalized.signature, lower.signature)
+
     def test_method_normalization_and_body_binding(self):
         nonce = "cd" * 32
-        a = self.config.sign_at("post", "/api/test", 100, nonce, b"first")
-        b = self.config.sign_at("POST", "/api/test", 100, nonce, b"first")
-        c = self.config.sign_at("POST", "/api/test", 100, nonce, b"second")
+        a = self.config.sign_at("post", "/api/test", 1_800_000_000, nonce, b"first")
+        b = self.config.sign_at("POST", "/api/test", 1_800_000_000, nonce, b"first")
+        c = self.config.sign_at("POST", "/api/test", 1_800_000_000, nonce, b"second")
         self.assertEqual(a.signature, b.signature)
         self.assertNotEqual(a.signature, c.signature)
 
@@ -749,6 +757,10 @@ class JoomlaHmacTests(unittest.TestCase):
             path.write_text("# protected config\nkey_id=v1\nsecret_hex=" + "07" * 32,
                             encoding="utf-8")
             self.assertEqual(JoomlaHmacConfig.from_file(path), self.config)
+            path.write_text("key_id=key_2-prod\nsecret_hex=" + "08" * 48, encoding="utf-8")
+            loaded = JoomlaHmacConfig.from_file(path)
+            self.assertEqual(loaded.key_id, "key_2-prod")
+            self.assertEqual(loaded.secret, bytes([8]) * 48)
 
 
 if __name__ == "__main__":
