@@ -694,6 +694,10 @@ class JoomlaHmacTests(unittest.TestCase):
         expected = hmac.new(bytes([7]) * 32, canonical.encode(), hashlib.sha256).hexdigest()
         self.assertEqual((signed.key_id, signed.timestamp, signed.signature),
                          ("v1", "1800000000", expected))
+        self.assertEqual(
+            signed.signature,
+            "92d1043074b9f1af9a57ecaa9a458bd07841cfc113939e49a51368085d8d3580",
+        )
 
     def test_method_normalization_and_body_binding(self):
         nonce = "cd" * 32
@@ -706,6 +710,7 @@ class JoomlaHmacTests(unittest.TestCase):
     def test_rejects_invalid_request_fields(self):
         cases = [
             lambda: self.config.sign_at("POST 1", "/api", 1, "aa" * 32, b""),
+            lambda: self.config.sign_at("ß", "/api", 1, "aa" * 32, b""),
             lambda: self.config.sign_at("POST", "https://example.test", 1, "aa" * 32, b""),
             lambda: self.config.sign_at("POST", "/api#frag", 1, "aa" * 32, b""),
             lambda: self.config.sign_at("POST", "/api\nX", 1, "aa" * 32, b""),
