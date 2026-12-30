@@ -14,6 +14,8 @@ from moysrv_recovery import (
     AccountLinkLookupRequest, VerifiedPhoneRequest,
 )
 
+from moysrv_recovery import JoomlaHmacConfig, JoomlaHmacError, SignedHeaders
+
 
 class ProtocolTests(unittest.TestCase):
     def test_identity_validation_and_active_link(self):
@@ -437,6 +439,68 @@ class SharedCoreScenarioTests(unittest.TestCase):
                 now = base + timedelta(seconds=probe["at_seconds"])
                 with self.subTest(scenario=scenario["name"], at=probe["at_seconds"]):
                     self.assertEqual(lock.is_active_at(now), probe["expected_active"])
+
+
+
+class JoomlaHmacTests(unittest.TestCase):
+    def setUp(self):
+        self.config = JoomlaHmacConfig("v1", bytes([7]) * 32)
+
+    def test_signature_matches_canonical_hmac_sha256(self):
+        import hashlib, hmac
+        nonce = "ab" * 32
+        body = b'{"link_id":"test"}'
+        signed = self.config.sign_at("post", "/api/index.php/v1/moysrvrecovery/verified-phone",
+                                     1_800_000_000, nonce, body)
+        canonical = ("POST\\n/api/index.php/v1/moysrvrecovery/verified-phone\\n1800000000\\n"
+                     + nonce + "\\n" + hashlib.sha256(body).hexdigest())
+        expected = hmac.new(bytes([7]) * 32, canonical.encode(), hashlib.sha256).hexdigest()
+        self.assertEqual((signed.key_id, signed.timestamp, signed.signature),
+                         ("v1", "1800000000", expected))
+
+    def test_method_normalization_and_body_binding(self):
+        nonce = "cd" * 32
+        a = self.config.sign_at("post", "/api/test", 100, nonce, b"first")
+        b = self.config.sign_at("POST", "/api/test", 100, nonce, b"first")
+        c = self.config.sign_at("POST", "/api/test", 100, nonce, b"second")
+        self.assertEqual(a.signature, b.signature)
+        self.assertNotEqual(a.signature, c.signature)
+
+    def test_rejects_invalid_request_fields(self):
+        cases = [
+            lambda: self.config.sign_at("POST 1", "/api", 1, "aa" * 32, b""),
+            lambda: self.config.sign_at("POST", "https://example.test", 1, "aa" * 32, b""),
+            lambda: self.config.sign_at("POST", "/api#frag", 1, "aa" * 32, b""),
+            lambda: self.config.sign_at("POST", "/api\\nX", 1, "aa" * 32, b""),
+            lambda: self.config.sign_at("POST", "/api", 1, "short", b""),
+            lambda: self.config.sign_at("POST", "/api", -1, "aa" * 32, b""),
+            lambda: self.config.sign_at("POST", "/api", True, "aa" * 32, b""),
+            lambda: self.config.sign_at("POST", "/api", 1, "aa" * 32, "text"),
+        ]
+        for action in cases:
+            with self.subTest(action=action), self.assertRaises(JoomlaHmacError):
+                action()
+
+    def test_config_parser_strictness_and_valid_secret(self):
+        import tempfile
+        from pathlib import Path
+        invalid = [
+            "key_id=v1\\nkey_id=v2\\nsecret_hex=" + "00" * 32,
+            "key_id=v1\\nsecret_hex=" + "00" * 32 + "\\nother=x",
+            "key_id=v1\\nsecret_hex=xyz",
+            "key_id=v1",
+        ]
+        for contents in invalid:
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "hmac.conf"
+                path.write_text(contents, encoding="utf-8")
+                with self.subTest(contents=contents), self.assertRaises(JoomlaHmacError):
+                    JoomlaHmacConfig.from_file(path)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "hmac.conf"
+            path.write_text("# protected config\\nkey_id=v1\\nsecret_hex=" + "07" * 32,
+                            encoding="utf-8")
+            self.assertEqual(JoomlaHmacConfig.from_file(path), self.config)
 
 
 if __name__ == "__main__":
