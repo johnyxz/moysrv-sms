@@ -4,6 +4,7 @@
 
 CREATE TABLE recovery_abuse_events (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    observation_id UUID NOT NULL,
     action VARCHAR(32) NOT NULL
         CHECK (action IN ('recovery_request', 'sms_dispatch', 'grant_claim')),
     subject_kind VARCHAR(16) NOT NULL
@@ -18,6 +19,8 @@ CREATE TABLE recovery_abuse_events (
 CREATE INDEX recovery_abuse_events_window_idx
     ON recovery_abuse_events
        (action, subject_kind, fingerprint_key_version, fingerprint_hash, observed_at DESC);
+CREATE INDEX recovery_abuse_events_observation_idx
+    ON recovery_abuse_events (observation_id);
 
 CREATE TABLE recovery_abuse_locks (
     id CHAR(26) PRIMARY KEY,
