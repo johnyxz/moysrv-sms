@@ -5,3 +5,4 @@ from .protocol import (
 )
 from .core import *
 from .joomla_hmac import JoomlaHmacConfig, JoomlaHmacError, SignedHeaders
+from .postgres import PostgresRecoveryStore, RecoveryStoreError
