@@ -117,6 +117,39 @@ class PostgresRecoveryStore:
                 f"expected bigint after migration 0003, found {counter_type!r}"
             )
 
+    async def insert_grant(self, grant: RecoveryGrant) -> RecoveryGrant:
+        """Persist a newly issued, unconsumed grant and return the database row."""
+        if not isinstance(grant, RecoveryGrant):
+            raise TypeError("grant must be a RecoveryGrant")
+        if grant.consumed_at is not None:
+            raise ValueError("new recovery grant must not already be consumed")
+        if grant.expires_at <= grant.created_at:
+            raise ValueError("grant expiry must be later than creation")
+        if not isinstance(grant.token_hash, bytes) or len(grant.token_hash) != 32:
+            raise ValueError("token_hash must contain exactly 32 bytes")
+
+        async with await self._connect() as conn:
+            async with conn.transaction():
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        """
+                        INSERT INTO public.recovery_grants
+                            (id, identity_provider, subject_id, token_hash,
+                             requester_ip, user_agent, human_name, created_at,
+                             expires_at, consumed_at)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, NULL)
+                        RETURNING id, identity_provider, subject_id, token_hash,
+                                  requester_ip, user_agent, human_name, created_at,
+                                  expires_at, consumed_at
+                        """,
+                        (
+                            grant.id, grant.identity_provider, grant.subject_id,
+                            grant.token_hash, grant.requester_ip, grant.user_agent,
+                            grant.human_name, grant.created_at, grant.expires_at,
+                        ),
+                    )
+                    return _grant(await cur.fetchone())
+
     async def claim(self, token_hash: bytes) -> Optional[tuple[RecoveryGrant, RecoveryOperation]]:
         """Consume a grant and create its operation in one transaction.
 
