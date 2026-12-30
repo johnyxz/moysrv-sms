@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta, timezone
 import unittest
-from uuid import uuid4
+from uuid import uuid4, UUID
+from pathlib import Path
+import json
 
 from moysrv_recovery import (
     AccountLinkStatus, AccountLinkResponse, ContractError, MatrixIdentity,
@@ -26,6 +28,23 @@ class ProtocolTests(unittest.TestCase):
         VerifiedPhoneResponse(uuid4(), "+4915112345678", now).validate()
         with self.assertRaises(ContractError):
             VerifiedPhoneResponse(uuid4(), "+0123456789", now).validate()
+
+    def test_shared_rust_python_protocol_golden_fixture(self):
+        fixture_path = Path(__file__).parents[1] / "fixtures" / "protocol-v1.json"
+        fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
+        identity = MatrixIdentity("https://auth.moysrv.ru/", "matrix-user-subject")
+        link_id = UUID("018f47a2-7b3c-7def-8abc-1234567890ab")
+        lookup = AccountLinkLookupRequest(identity)
+        link = AccountLinkResponse(link_id, identity, AccountLinkStatus.ACTIVE)
+        request = VerifiedPhoneRequest(link_id)
+        phone = VerifiedPhoneResponse(
+            link_id, "+4915112345678",
+            datetime(2026, 12, 30, 9, 10, 11, 123000, tzinfo=timezone.utc),
+        )
+        self.assertEqual(lookup.to_dict(), fixture["account_link_lookup_request"])
+        self.assertEqual(link.to_dict(), fixture["account_link_response"])
+        self.assertEqual(request.to_dict(), fixture["verified_phone_request"])
+        self.assertEqual(phone.to_dict(), fixture["verified_phone_response"])
 
     def test_protocol_json_round_trip_and_chrono_timestamp_format(self):
         link_id = uuid4()
