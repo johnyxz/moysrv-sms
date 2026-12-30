@@ -5,6 +5,7 @@ on:
     paths:
       - "tests/1/python/**"
       - "tests/1/fixtures/**"
+      - "tests/1/migrations/**"
       - ".github/workflows/recovery-python.yml"
   pull_request:
     paths:
