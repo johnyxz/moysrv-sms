@@ -22,7 +22,7 @@ jobs:
       - name: Download source archive
         run: |
           curl --fail --location --retry 3 \
-            https://codeload.github.com/johnyxz/moysrv-sms/tar.gz/refs/heads/main \
+            https://codeload.github.com/johnyxz/moysrv-sms/tar.gz/${GITHUB_SHA} \
             --output source.tar.gz
           mkdir source
           tar -xzf source.tar.gz --strip-components=1 -C source
