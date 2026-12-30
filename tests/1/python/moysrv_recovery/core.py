@@ -424,6 +424,24 @@ class RecoveryGrantStore(Protocol):
     async def consume(self, token_hash: bytes) -> Optional[RecoveryGrant]: ...
 
 
+class RecoveryWorkflowStore(Protocol):
+    """Atomic persistence contract for a complete recovery attempt lifecycle."""
+
+    async def claim(
+        self, token_hash: bytes
+    ) -> Optional[tuple[RecoveryGrant, RecoveryOperation]]: ...
+    async def begin_provisioning(
+        self, operation_id: str, lease_duration: timedelta
+    ) -> int: ...
+    async def mark_retryable(
+        self, operation_id: str, attempt: int, error_code: str
+    ) -> None: ...
+    async def mark_failed(
+        self, operation_id: str, attempt: int, error_code: str
+    ) -> None: ...
+    async def mark_completed(self, operation_id: str, attempt: int) -> None: ...
+
+
 class RecoveryPolicy(Protocol):
     async def check(self, identity_provider: str, subject_id: str,
                     requester: RecoveryRequester) -> None: ...
@@ -462,6 +480,6 @@ __all__ = [
     "AbuseSubjectKind", "AbuseAction", "AbuseDecision", "AbuseModelError",
     "SubjectFingerprint", "AbuseSubject", "AbuseLimit", "AbuseLock",
     "AbuseObservation", "ExceededAbuseLimit", "AbuseEvaluation",
-    "AbusePolicyError", "AbusePolicy", "RecoveryGrantStore", "RecoveryPolicy",
+    "AbusePolicyError", "AbusePolicy", "RecoveryGrantStore", "RecoveryWorkflowStore", "RecoveryPolicy",
     "RecoveryProvisioner", "RecoveryCoordinator", "new_ulid",
 ]
