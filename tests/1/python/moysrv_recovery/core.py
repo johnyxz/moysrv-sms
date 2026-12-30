@@ -71,6 +71,9 @@ class RecoveryReceipt:
     identity_provider: str
     subject_id: str
 
+    def __post_init__(self):
+        _validate_ulid(self.grant_id)
+
 
 @dataclass
 class RecoveryGrant:
@@ -147,6 +150,8 @@ class RecoveryOperation:
     def __post_init__(self):
         _validate_ulid(self.id)
         _validate_ulid(self.grant_id)
+        if isinstance(self.attempt_count, bool) or not isinstance(self.attempt_count, int) or not 0 <= self.attempt_count <= 2**32 - 1:
+            raise ValueError("attempt_count must fit Rust u32")
         self.created_at = _aware(self.created_at)
         self.updated_at = _aware(self.updated_at)
         self.expires_at = _aware(self.expires_at)
@@ -288,7 +293,7 @@ class SubjectFingerprint:
     digest: bytes
 
     def __post_init__(self):
-        if not 1 <= self.key_version <= 65535:
+        if isinstance(self.key_version, bool) or not isinstance(self.key_version, int) or not 1 <= self.key_version <= 65535:
             raise AbuseModelError(AbuseModelError.INVALID_FINGERPRINT_VERSION)
         if len(self.digest) != 32:
             raise ValueError("fingerprint digest must contain exactly 32 bytes")
@@ -308,7 +313,7 @@ class AbuseLimit:
     window: timedelta
 
     def __post_init__(self):
-        if not 1 <= self.max_attempts <= 2**32 - 1:
+        if isinstance(self.max_attempts, bool) or not isinstance(self.max_attempts, int) or not 1 <= self.max_attempts <= 2**32 - 1:
             raise AbuseModelError(AbuseModelError.INVALID_ATTEMPT_LIMIT)
         if self.window <= timedelta(0):
             raise AbuseModelError(AbuseModelError.INVALID_WINDOW)
@@ -371,6 +376,10 @@ class ExceededAbuseLimit:
     subject_kind: AbuseSubjectKind
     max_attempts: int
     window: timedelta
+
+    def __post_init__(self):
+        if isinstance(self.max_attempts, bool) or not isinstance(self.max_attempts, int) or not 0 <= self.max_attempts <= 2**32 - 1:
+            raise ValueError("max_attempts must fit Rust u32")
 
 
 @dataclass(frozen=True)
