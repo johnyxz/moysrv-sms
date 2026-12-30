@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/recovery-core",
+    "crates/recovery-protocol",
+    "crates/recovery-storage",
+    "crates/recovery-service",
+    "crates/connector-joomla",
+    "crates/connector-mas",
+    "crates/sms-huawei",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "UNLICENSED"
+
+[workspace.dependencies]
+async-trait = "0.1"
+chrono = { version = "0.4", features = ["serde", "clock"] }
+sha2 = "0.10"
+ulid = { version = "1", features = ["serde"] }
+uuid = { version = "1", features = ["serde", "v4"] }
+
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "postgres", "chrono", "macros"] }

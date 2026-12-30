@@ -1,0 +1,13 @@
+[package]
+name = "recovery-service"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+recovery-core = { path = "../recovery-core" }
+recovery-protocol = { path = "../recovery-protocol" }
+recovery-storage = { path = "../recovery-storage" }
+connector-joomla = { path = "../connector-joomla" }
+connector-mas = { path = "../connector-mas" }
+sms-huawei = { path = "../sms-huawei" }
