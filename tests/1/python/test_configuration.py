@@ -60,6 +60,8 @@ class RuntimeConfigurationTests(unittest.TestCase):
               "max_attempts": 5, "window_seconds": 1.5}],
             [{"action": "unknown", "subject_kind": "Ip",
               "max_attempts": 5, "window_seconds": 60}],
+            [{"action": "RecoveryRequest", "subject_kind": "Ip",
+              "max_attempts": 5, "window_seconds": 10 ** 1000}],
         ]
         for value in cases:
             with self.subTest(value=value), self.assertRaises(RecoveryConfigError):
