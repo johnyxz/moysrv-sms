@@ -60,6 +60,18 @@ class ProtocolTests(unittest.TestCase):
 
 
 class CoreTests(unittest.TestCase):
+    def test_grant_expired_and_invalid_lifetime_boundaries(self):
+        now = datetime.now(timezone.utc)
+        expired = RecoveryGrant("01ARZ3NDEKTSV4RRFFQ69G5FAV", "moysrv", "sub",
+                                b"x" * 32, None, None, None,
+                                now - timedelta(minutes=10), now - timedelta(minutes=1))
+        self.assertFalse(expired.is_valid_at(now))
+        self.assertFalse(expired.is_consumed_valid_at(now))
+        inverted = RecoveryGrant("01ARZ3NDEKTSV4RRFFQ69G5FAV", "moysrv", "sub",
+                                 b"x" * 32, None, None, None, now,
+                                 now - timedelta(seconds=1))
+        self.assertFalse(inverted.is_valid_at(now))
+
     def test_grant_consumption_and_expiry(self):
         now = datetime.now(timezone.utc)
         grant = RecoveryGrant("01ARZ3NDEKTSV4RRFFQ69G5FAV", "moysrv", "@u:moysrv.ru",
@@ -68,6 +80,80 @@ class CoreTests(unittest.TestCase):
         grant.consumed_at = now
         self.assertFalse(grant.is_valid_at(now))
         self.assertTrue(grant.is_consumed_valid_at(now))
+
+    def test_operation_new_state_and_successful_completion(self):
+        now = datetime.now(timezone.utc)
+        op = RecoveryOperation.new("01ARZ3NDEKTSV4RRFFQ69G5FAV",
+                                   now, now + timedelta(minutes=5))
+        self.assertEqual(op.status, RecoveryOperationStatus.CLAIMED)
+        self.assertEqual(op.attempt_count, 0)
+        self.assertIsNone(op.lease_until)
+        self.assertFalse(op.is_terminal())
+        attempt = op.begin_provisioning(now, timedelta(seconds=30))
+        self.assertEqual(attempt, 1)
+        op.mark_completed(now, attempt)
+        self.assertEqual(op.status, RecoveryOperationStatus.COMPLETED)
+        self.assertIsNone(op.lease_until)
+        self.assertTrue(op.is_terminal())
+
+    def test_completed_operation_cannot_be_replayed(self):
+        now = datetime.now(timezone.utc)
+        op = RecoveryOperation.new("01ARZ3NDEKTSV4RRFFQ69G5FAV",
+                                   now, now + timedelta(minutes=5))
+        attempt = op.begin_provisioning(now, timedelta(seconds=30))
+        op.mark_completed(now, attempt)
+        with self.assertRaises(OperationTransitionError) as err:
+            op.begin_provisioning(now, timedelta(seconds=30))
+        self.assertEqual(err.exception.code, OperationTransitionError.INVALID_TRANSITION)
+
+    def test_expired_operation_cannot_start_provisioning(self):
+        now = datetime.now(timezone.utc)
+        expiry = now + timedelta(minutes=1)
+        op = RecoveryOperation.new("01ARZ3NDEKTSV4RRFFQ69G5FAV", now, expiry)
+        with self.assertRaises(OperationTransitionError) as err:
+            op.begin_provisioning(expiry, timedelta(seconds=30))
+        self.assertEqual(err.exception.code, OperationTransitionError.EXPIRED)
+        self.assertEqual(op.status, RecoveryOperationStatus.EXPIRED)
+        self.assertTrue(op.is_terminal())
+        self.assertIsNone(op.lease_until)
+
+    def test_operation_rejects_invalid_expiry_and_lease_beyond_expiry(self):
+        now = datetime.now(timezone.utc)
+        with self.assertRaises(OperationTransitionError) as err:
+            RecoveryOperation.new("01ARZ3NDEKTSV4RRFFQ69G5FAV", now, now)
+        self.assertEqual(err.exception.code, OperationTransitionError.INVALID_EXPIRY)
+        op = RecoveryOperation.new("01ARZ3NDEKTSV4RRFFQ69G5FAV",
+                                   now, now + timedelta(seconds=10))
+        with self.assertRaises(OperationTransitionError) as err:
+            op.begin_provisioning(now, timedelta(seconds=11))
+        self.assertEqual(err.exception.code, OperationTransitionError.INVALID_LEASE_DURATION)
+        self.assertEqual(op.status, RecoveryOperationStatus.CLAIMED)
+        self.assertEqual(op.attempt_count, 0)
+
+    def test_operation_id_is_stable_across_retry(self):
+        now = datetime.now(timezone.utc)
+        op = RecoveryOperation.new("01ARZ3NDEKTSV4RRFFQ69G5FAV",
+                                   now, now + timedelta(minutes=5))
+        original_id = op.id
+        first = op.begin_provisioning(now, timedelta(seconds=30))
+        op.mark_retryable(now, first, "temporary_error")
+        op.begin_provisioning(now, timedelta(seconds=30))
+        self.assertEqual(op.id, original_id)
+
+    def test_stale_worker_cannot_commit_after_lease_takeover(self):
+        now = datetime.now(timezone.utc)
+        op = RecoveryOperation.new("01ARZ3NDEKTSV4RRFFQ69G5FAV",
+                                   now, now + timedelta(minutes=5))
+        first = op.begin_provisioning(now, timedelta(seconds=30))
+        takeover = now + timedelta(seconds=31)
+        second = op.begin_provisioning(takeover, timedelta(seconds=30))
+        with self.assertRaises(OperationTransitionError) as err:
+            op.mark_completed(takeover, first)
+        self.assertEqual(err.exception.code, OperationTransitionError.STALE_ATTEMPT)
+        self.assertEqual(op.status, RecoveryOperationStatus.PROVISIONING)
+        self.assertEqual(op.attempt_count, second)
+        op.mark_completed(takeover, second)
+        self.assertEqual(op.status, RecoveryOperationStatus.COMPLETED)
 
     def test_operation_fencing_and_retry(self):
         now = datetime.now(timezone.utc)
@@ -89,6 +175,31 @@ class CoreTests(unittest.TestCase):
         with self.assertRaises(OperationTransitionError) as err:
             op.mark_completed(now + timedelta(seconds=5), attempt)
         self.assertEqual(err.exception.code, OperationTransitionError.LEASE_EXPIRED)
+
+    def test_abuse_permanent_lock_and_lifetime_boundaries(self):
+        now = datetime.now(timezone.utc)
+        subject = AbuseSubject(AbuseSubjectKind.IP, SubjectFingerprint(1, b"a" * 32))
+        lock = AbuseLock(new_ulid(now), subject, "manual_lock", now)
+        self.assertTrue(lock.is_active_at(now + timedelta(days=365)))
+        timed = AbuseLock(new_ulid(now), subject, "temporary", now,
+                          now + timedelta(hours=1))
+        self.assertFalse(timed.is_active_at(now - timedelta(seconds=1)))
+        self.assertTrue(timed.is_active_at(now))
+        self.assertTrue(timed.is_active_at(now + timedelta(minutes=30)))
+        self.assertFalse(timed.is_active_at(now + timedelta(hours=1)))
+
+    def test_abuse_lock_rejects_invalid_reason_and_expiry(self):
+        now = datetime.now(timezone.utc)
+        subject = AbuseSubject(AbuseSubjectKind.PHONE, SubjectFingerprint(1, b"b" * 32))
+        with self.assertRaises(AbuseModelError) as err:
+            AbuseLock(new_ulid(now), subject, " ", now)
+        self.assertEqual(err.exception.code, AbuseModelError.INVALID_REASON_CODE)
+        with self.assertRaises(AbuseModelError) as err:
+            AbuseLock(new_ulid(now), subject, "x" * 129, now)
+        self.assertEqual(err.exception.code, AbuseModelError.INVALID_REASON_CODE)
+        with self.assertRaises(AbuseModelError) as err:
+            AbuseLock(new_ulid(now), subject, "valid", now, now)
+        self.assertEqual(err.exception.code, AbuseModelError.INVALID_LOCK_EXPIRY)
 
     def test_abuse_lock_lifecycle(self):
         now = datetime.now(timezone.utc)
